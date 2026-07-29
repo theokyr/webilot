@@ -115,6 +115,9 @@ interface PackedRequest {
   handoff?: HandoffItem;
 }
 const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+// Requests are pasted into a token-metered chat, so their persisted and disclosed representation
+// carries no insignificant whitespace. Other local artifacts stay human-readable on disk.
+const serializeRequest = (value: unknown): string => JSON.stringify(value);
 const turnLabel = (turn: number): string => turn.toString().padStart(4, "0");
 // The ask id is harness-assigned as `<turnId>.<actionIndex>.<askIndex>`; the action index keeps
 // two command asks in one turn from overwriting each other's captured output.
@@ -529,7 +532,10 @@ export class Engine {
     const packed = await this.pack();
     // A zero of sha256's exact width keeps the byte count honest while leaving nothing here
     // that could be mistaken for a copyable envelope. No turn, digest, artifact, or event.
-    const json = serialize({ ...this.digestless(packed), requestDigest: "0".repeat(64) });
+    const json = serializeRequest({
+      ...this.digestless(packed),
+      requestDigest: "0".repeat(64),
+    });
     const item = (x: ContextItem): PreviewItem => ({
       id: x.id,
       kind: x.kind,
@@ -553,7 +559,7 @@ export class Engine {
       ...digestless,
       requestDigest: sha256(canonicalize(digestless)),
     });
-    const json = serialize(request);
+    const json = serializeRequest(request);
     const turnId = packed.turnId;
     const warnings = [...packed.warnings];
     await this.store.artifact(this.state.sessionId, `${turnId}_request.json`, json);

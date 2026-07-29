@@ -308,7 +308,7 @@ Building a request MUST:
 9. Persist the request artifact, then evict past the open-turn cap, record the new open turn, and advance the turn counter, before offering the bytes for transport.
 10. Append a request-built event and update the atomic projection.
 
-The exact bytes copied to the clipboard MUST correspond to the persisted request for that turn. Clipboard failure MUST leave durable request identity intact and report the failure.
+The persisted request and the exact bytes copied to the clipboard MUST be the same compact JSON serialization, without insignificant whitespace. This keeps the token-metered outbound envelope small without creating a browser-only representation. Clipboard failure MUST leave durable request identity intact and report the failure.
 
 Re-copying a persisted open request MUST NOT execute this procedure. It MUST read the persisted artifact, recompute its canonical digest, and refuse to offer bytes whose recomputed digest does not equal the digest the artifact carries or, while the turn is still open, the digest recorded for that turn.
 

@@ -16,6 +16,14 @@ test("re-copying a built request allocates nothing and re-proves its digest", as
     await engine.setTask("t");
     await engine.addSelection({ path: "a.txt" });
     const { request, json } = await engine.buildRequest();
+    assert.equal(json, JSON.stringify(request));
+    assert.equal(
+      await readFile(
+        join(store.dir(engine.state.sessionId), "turns", `${request.turnId}_request.json`),
+        "utf8",
+      ),
+      json,
+    );
     const copy = await engine.copyRequest();
     assert.equal(copy.json, json);
     assert.equal(copy.turnId, request.turnId);

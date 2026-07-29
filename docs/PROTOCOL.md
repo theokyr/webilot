@@ -1,6 +1,6 @@
 # Webilot Protocol 1
 
-Requests use one raw JSON object. Responses use one JSON object inside an exact Markdown `json` code block so a web renderer cannot interpret unified-diff content as Markdown. No prose or additional blocks are allowed, and unframed JSON is rejected.
+Requests use one raw JSON object, serialized without insignificant whitespace to reduce the bytes and tokens disclosed to the web chat. Responses use one JSON object inside an exact Markdown `json` code block so a web renderer cannot interpret unified-diff content as Markdown. No prose or additional blocks are allowed, and unframed JSON is rejected.
 
 The action set is additive within `webilot/1`; a newer harness accepts strictly more and produces requests a prior harness still validates.
 
