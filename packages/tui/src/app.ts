@@ -2,6 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import clipboard from "clipboardy";
 import {
+  DEFAULT_SYSTEM_PROMPT,
   normalizeRepositoryPath,
   parseSelection,
   selectionLabel,
@@ -116,6 +117,12 @@ export async function runUi(engine: Engine): Promise<void> {
                   .filter(Boolean)
               : [],
           );
+          break;
+        case "system":
+          if (!a) stdout.write(`${engine.state.systemPrompt || "(disabled)"}\n`);
+          else if (a === "off") await engine.setSystemPrompt("");
+          else if (a === "reset") await engine.setSystemPrompt(DEFAULT_SYSTEM_PROMPT);
+          else await engine.setSystemPrompt(a);
           break;
         case "add":
           await engine.addSelection(parseSelection(a));

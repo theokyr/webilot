@@ -30,6 +30,7 @@ export function toSnapshot(engine: Engine, view: SnapshotView): Snapshot {
     },
     task: "",
     acceptanceCriteria: [],
+    systemPrompt: "",
     template: "implement",
     selections: [],
     skills: { available: [...view.skills], selected: [] },
@@ -54,6 +55,7 @@ export function toSnapshot(engine: Engine, view: SnapshotView): Snapshot {
     },
     task: state.task,
     acceptanceCriteria: [...state.acceptanceCriteria],
+    systemPrompt: state.systemPrompt,
     template: state.template,
     selections: state.selections.map((selection, index) => ({
       index: index + 1,

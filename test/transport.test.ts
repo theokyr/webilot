@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decodeFrame, nearMisses, repairTransport } from "../packages/core/src/transport.js";
-test("decodes only the exact frame", () => {
+test("decodes an exact fenced or raw JSON frame", () => {
   assert.equal(decodeFrame('```json\n{"x":1}\n```'), '{"x":1}');
-  assert.throws(() => decodeFrame('{"x":1}'));
+  assert.equal(decodeFrame('{"x":1}'), '{"x":1}');
+  assert.equal(decodeFrame('\n  {"x":1} \r\n'), '{"x":1}');
 });
 test("tolerates whitespace around the frame but not content", () => {
   // Copying a rendered block routinely appends a trailing newline.
@@ -17,8 +18,17 @@ test("tolerates whitespace around the frame but not content", () => {
   assert.throws(() => decodeFrame('```json\n{"x":1}\n```\nthanks!'));
 });
 test("rejects prose, wrong labels, and nested fences", () => {
-  for (const v of ["prose\n```json\n{}\n```", "```JSON\n{}\n```", "```json\n```x```\n```"])
+  for (const v of [
+    "prose\n```json\n{}\n```",
+    "```JSON\n{}\n```",
+    "```json\n```x```\n```",
+    "prose {}",
+    "{} trailing",
+  ])
     assert.throws(() => decodeFrame(v));
+});
+test("raw JSON may carry backticks that would collide with an outer Markdown fence", () => {
+  assert.equal(decodeFrame('{"text":"```"}'), '{"text":"```"}');
 });
 test("repairs only enumerated lexical corruptions", () => {
   const value = '{"x": \\[1,2\\], "s":"a\\`b", "keep":"\\\\["}';

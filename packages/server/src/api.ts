@@ -364,6 +364,9 @@ export class Api {
   async setCriteria(rev: number, criteria: string[]): Promise<MutationResult> {
     return Api.result(await this.inSession(rev, () => this.engine.setCriteria(criteria)));
   }
+  async setSystemPrompt(rev: number, systemPrompt: string): Promise<MutationResult> {
+    return Api.result(await this.inSession(rev, () => this.engine.setSystemPrompt(systemPrompt)));
+  }
   async setTemplate(rev: number, template: TemplateId): Promise<MutationResult> {
     return Api.result(await this.inSession(rev, () => this.engine.setTemplate(template)));
   }
@@ -657,6 +660,10 @@ export function routes(api: Api): Route[] {
     post("/api/session/criteria", async (c) => {
       const b = parse(body.setCriteria, c.body);
       return json(200, await api.setCriteria(b.rev, b.criteria));
+    }),
+    post("/api/session/system-prompt", async (c) => {
+      const b = parse(body.setSystemPrompt, c.body);
+      return json(200, await api.setSystemPrompt(b.rev, b.systemPrompt));
     }),
     post("/api/session/template", async (c) => {
       const b = parse(body.setTemplate, c.body);

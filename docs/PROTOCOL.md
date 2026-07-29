@@ -1,6 +1,6 @@
 # Webilot Protocol 1
 
-Requests use one raw JSON object, serialized without insignificant whitespace to reduce the bytes and tokens disclosed to the web chat. Responses use one JSON object inside an exact Markdown `json` code block so a web renderer cannot interpret unified-diff content as Markdown. No prose or additional blocks are allowed, and unframed JSON is rejected.
+Requests use one raw JSON object, serialized without insignificant whitespace to reduce the bytes and tokens disclosed to the web chat. Responses may use one raw JSON object or one object inside an exact Markdown `json` code block. The fenced form keeps a web renderer from interpreting unified-diff content as Markdown; raw JSON avoids collisions when a response string contains a Markdown fence. No prose or additional blocks are allowed.
 
 The action set is additive within `webilot/1`; a newer harness accepts strictly more and produces requests a prior harness still validates.
 
@@ -16,6 +16,7 @@ Generated items use reserved labels:
 
 | Label | Kind | Priority | Content |
 | --- | --- | --- | --- |
+| `system:operator` | instruction | 100 | the optional operator-edited thin system prompt |
 | `skill:<name>` | instruction | 100 | a selected repository skill, reloaded at build time |
 | `continuation:<turnId>` | instruction | 100 | the verbatim continuation of an accepted `partial` response |
 | `policy:commands` | instruction | 100 | the argument-vector prefixes an operator may be offered |
@@ -57,7 +58,15 @@ Skill and handoff files are not patch-authorized unless separately selected as s
   },
   "context": [
     {
-      "id": "skill-1",
+      "id": "system-prompt-1",
+      "kind": "instruction",
+      "label": "system:operator",
+      "content": "Return one complete webilot/1 response as raw JSON or one fenced json block...",
+      "priority": 100,
+      "estimatedTokens": 48
+    },
+    {
+      "id": "skill-2",
       "kind": "instruction",
       "label": "skill:testing",
       "content": "# Testing\n\nRun the narrowest relevant test first.\n",
@@ -67,6 +76,8 @@ Skill and handoff files are not patch-authorized unless separately selected as s
   ]
 }
 ```
+
+`system:operator` is optional request-level instruction text, capped at 2,000 characters and covered by `requestDigest` as a complete context item. New sessions use a deliberately thin default that distinguishes numbered source annotations from real file text and unified-diff coordinates. The operator may edit it or disable it by saving an empty value, in which case the item is omitted. When enabled it is required to fit whole rather than being silently dropped. It carries no patch authorization and has no provider-granted system-role authority.
 
 Skills use the existing context-item schema and do not version or extend the envelope. Skill IDs are request-local packing identifiers, token counts are approximate, and a complete item may be omitted when it does not fit. Only source context selected for patching appears in `constraints.allowedPaths`, and each entry is the selection's own normalized path rather than a value parsed back out of its display label.
 
@@ -78,7 +89,7 @@ The model returns the identity fields exactly and includes every required top-le
 
 Patch actions contain exactly `type`, `summary`, and `unifiedDiff`; paths are derived from the diff. JSON serialization represents actual diff line breaks as `\n` escapes. It must not double-escape them into literal backslash characters. Every hunk header contains ranges such as `@@ -1,3 +1,4 @@`, and its declared line counts must match the hunk body. Each action's diff must end with a final newline, including when a response carries several of them.
 
-The complete response is wrapped in a single code block whose opening line is exactly three backticks followed by `json`, and whose closing line is exactly three backticks:
+The preferred response is wrapped in a single code block whose opening line is exactly three backticks followed by `json`, and whose closing line is exactly three backticks. The same object may instead be returned as raw JSON with no fence:
 
 ````text
 ```json
@@ -154,7 +165,7 @@ A compaction is requested by the `compact` template, whose request carries `hist
 
 ## Transport Repair
 
-Webilot preserves inbound text verbatim before parsing it. It first removes an exact single code-block frame. This is deterministic framing, not repair: prose, another fence label, nested fences, and multiple blocks are rejected. Whitespace around the frame is not content and is tolerated, so a copied block may end with a newline.
+Webilot preserves inbound text verbatim before parsing it. It accepts an exact raw JSON-object frame or removes an exact single code-block frame. This is deterministic framing, not repair: prose, another fence label, nested fences, and multiple blocks are rejected. Whitespace around either form is not content and is tolerated, so copied text may end with a newline. A raw frame may contain backticks inside JSON strings because it has no outer Markdown delimiter to collide with.
 
 A conservative pre-parser may then remove only known transport-added escapes:
 

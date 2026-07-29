@@ -4,9 +4,9 @@ Webilot is a local-first engineering harness for people whose AI is available on
 
 The web chat is treated as an unreliable inference transport. Webilot remains the source of truth.
 
-## Why Framed JSON
+## Why Strict JSON
 
-Markdown can be damaged invisibly by a web harness. Webilot sends one versioned JSON request and accepts one versioned JSON response inside an exact `json` code block. The frame prevents unified-diff content from being rendered as Markdown, while the inner object remains strict JSON. Each response repeats the session ID, turn ID, and request digest.
+Markdown can be damaged invisibly by a web harness. Webilot sends one versioned JSON request and accepts either one raw JSON response object or one response inside an exact `json` code block. The fenced form prevents unified-diff content from being rendered as Markdown; raw JSON avoids fence collisions when the response itself contains Markdown. Each response repeats the session ID, turn ID, and request digest.
 
 Truncated JSON, stale responses, unknown fields, unauthorized paths, and malformed patches are rejected before Git sees them. Before strict validation, Webilot may repair a small allowlist of observed transport corruption, such as a backslash inserted before a JSON array bracket or before a backtick inside a JSON string. Repairs are lexical only: Webilot never adds missing fields, closes truncated structures, changes values, or guesses model intent. A repaired payload must still pass every protocol and turn-binding check.
 
@@ -15,7 +15,7 @@ The expected interaction is:
 1. Build a task, skill set, and context basket locally.
 2. Build and copy the generated JSON request with `/send`. This allocates a turn.
 3. Paste it into Web Copilot.
-4. Copy the model's complete code-block response.
+4. Copy the model's complete raw JSON or fenced `json` response.
 5. Import it with `/receive`.
 6. Review the accepted actions locally; rerun `/check` for an explicit diagnostic if desired.
 7. Apply a valid patch explicitly with `/apply`.
@@ -127,7 +127,7 @@ The server binds `127.0.0.1` explicitly. It is not reachable from the LAN, it re
 
 Useful flags: `--port <n>` (`--port 0` chooses a free port and prints it), `--open` to launch the browser, and `--allow-commands` to enable local command execution, which is off by default. Use `npm run web:dev -- .` to rebuild and restart on change.
 
-The console shows the sessions and their lock owners, the open turns with their destination labels, a transcript of operator and model turns with each action rendered separately, and an inspector holding the prompt builder, the patch review, the ask ledger, the verified event log, and the handoff preview. The prompt builder has a hierarchical repository browser and a numbered source viewer: click a line, Shift-click another, save a closed or open-ended region, and keep the file open to add more regions. Saved regions are durable and independently removable. Interactive previews are capped at 1 MiB and 2,000 rendered lines so an unusually large source file cannot freeze the browser. The builder previews the exact packed context, token pressure, and derived allowed paths without allocating a turn. The dock at the bottom is the transport bridge: build and copy a new request, re-copy any open one, or paste a response back. The browser owns the clipboard; the server never reads or writes it.
+The console shows the sessions and their lock owners, the open turns with their destination labels, a transcript of operator and model turns with each action rendered separately, and an inspector holding the prompt builder, the patch review, the ask ledger, the verified event log, and the handoff preview. The prompt builder has an editable, optional thin system prompt plus a hierarchical repository browser and a numbered source viewer: click a line, Shift-click another, save a closed or open-ended region, and keep the file open to add more regions. The default prompt reminds the model that numbered source prefixes are annotations rather than file or diff content; clearing it disables it. It is request-level instruction text, not provider-granted system-role authority. Saved regions are durable and independently removable. Interactive previews are capped at 1 MiB and 2,000 rendered lines so an unusually large source file cannot freeze the browser. The builder previews the exact packed context, token pressure, and derived allowed paths without allocating a turn. The dock at the bottom is the transport bridge: build and copy a new request, re-copy any open one, or paste a raw or fenced JSON response back. The browser owns the clipboard; the server never reads or writes it.
 
 ## Continuing In A New Web Chat
 
@@ -140,7 +140,7 @@ A web chat eventually fills up, degrades, or has to be abandoned. Continuing in 
 
 The disclosure gate says plainly that this is a re-disclosure: prior task text, notes, and paths are going to a conversation that has not seen them. The console offers the same four steps on its handoff panel.
 
-Copying a session with `/copy` is a different thing and is not this: it forks task, template, context, and skills into a new session ID with no history. Use it to branch work, not to continue it.
+Copying a session with `/copy` is a different thing and is not this: it forks task, acceptance criteria, system prompt, template, context, and skills into a new session ID with no history. Use it to branch work, not to continue it.
 
 ## Terminal Workflow
 
@@ -151,9 +151,10 @@ The screen is deliberately closer to a Git tool than a chat transcript. It shows
 /sessions                    list sessions; * marks the current session
 /resume <name-or-id>         switch to a saved session
 /new [name]                  start a new session
-/copy [name]                 copy task, criteria, template, context, and skills
+/copy [name]                 copy task, criteria, system prompt, template, context, and skills
 /task <text>                 set a short task; plain text does the same
 /criteria <a | b>            set acceptance criteria
+/system [text|off|reset]     show, edit, disable, or reset the thin system prompt
 /edit                        edit a long task in $VISUAL or $EDITOR
 /template <id>               implement | investigate | repair-patch | review | compact
 /add <path>[:start-end]      add repository context
@@ -193,7 +194,7 @@ Each repository has a Webilot session directory containing an atomic `state.json
 
 Every pasted candidate is written to `inbox/` under a name derived from its own bytes and the clock, and a receipt event is appended, before anything is decoded or bound. A candidate that answers no open turn therefore still leaves evidence, and a retry never overwrites an earlier attempt. If transport repair changes a candidate, the repaired text is saved separately and the event records each repair code and count. A rejection remains in the append-only event log and does not become the active response; every open turn stays retryable with its own identity.
 
-Session names are local metadata and do not change the protocol session ID. Skill-selection changes are recorded as events; sessions created before skill support load with no skills selected.
+Session names are local metadata and do not change the protocol session ID. Skill-selection and system-prompt changes are recorded as events. Sessions created before skill support load with no skills selected; sessions created before system-prompt support load with the documented thin default.
 
 ## Safety Model
 

@@ -88,7 +88,7 @@ test("programmatic inputs create fresh sessions and complete requests", async ()
     assert.equal(one.task, "Fix this issue");
     assert.deepEqual(
       one.context.map((item) => item.label),
-      ["skill:Implementer", "README.md:2-3"],
+      ["system:operator", "skill:Implementer", "README.md:2-3"],
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -131,7 +131,7 @@ test("an omitted context item is reported on stderr, never silently dropped", as
     const request = JSON.parse(out.text()) as { context: Array<{ label: string }> };
     assert.deepEqual(
       request.context.map((item) => item.label),
-      ["small.txt"],
+      ["system:operator", "small.txt"],
     );
     assert.match(err.text(), /Omitted whole context item: skill:Huge/);
   } finally {

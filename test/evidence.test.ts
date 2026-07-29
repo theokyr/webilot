@@ -13,9 +13,12 @@ test("every rejected candidate keeps its raw bytes and leaves the turn retryable
     const { request } = await engine.buildRequest();
     const dir = store.dir(engine.state.sessionId);
     const turns = join(dir, "turns");
-    // Unframed: it cannot bind, so only the binding-independent inbox copy exists.
+    // Prose is not a frame, so it cannot bind and only the binding-independent inbox copy exists.
     const garbage = "Sure! Here is the patch you asked for.";
-    await assert.rejects(engine.receive(garbage), /exactly one fenced json block/);
+    await assert.rejects(
+      engine.receive(garbage),
+      /exactly one raw JSON object or fenced json block/,
+    );
     assert.equal(existsSync(join(turns, `${request.turnId}_response.raw.txt`)), false);
     // Bound but refused by patch policy: the turn artifact is written at binding, before any
     // policy stage can reject, so the attempt is recoverable under its own turn as well.
@@ -44,6 +47,28 @@ test("every rejected candidate keeps its raw bytes and leaves the turn retryable
     assert.equal(events.match(/"type":"candidate_received"/g)?.length, 3);
     assert.equal(events.match(/"type":"response_rejected"/g)?.length, 2);
     assert.match(events, /"type":"response_accepted"/);
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a raw JSON response binds and is retained byte-exact", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    const { request } = await engine.buildRequest();
+    const raw = JSON.stringify(reply(request, [{ type: "note", text: "raw frame" }]));
+    const accepted = await engine.receive(raw);
+    assert.equal(accepted.turnId, request.turnId);
+    assert.equal(accepted.response.summary, "Summary");
+    assert.equal(
+      await readFile(
+        join(store.dir(engine.state.sessionId), "turns", `${request.turnId}_response.raw.txt`),
+        "utf8",
+      ),
+      raw,
+    );
   } finally {
     await store.release();
     await rm(root, { recursive: true, force: true });

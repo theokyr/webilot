@@ -7,8 +7,43 @@ import { Engine } from "../packages/core/src/engine.js";
 import { fileContext } from "../packages/infra/src/file-context.js";
 import { gitRepository } from "../packages/infra/src/git-repository.js";
 import type { RequestEnvelope } from "../packages/domain/src/protocol.js";
+import { DEFAULT_SYSTEM_PROMPT } from "../packages/core/src/templates.js";
 
 const ids = (engine: Engine): string[] => engine.turns().map((t) => t.turnId);
+
+test("the thin system prompt is editable, optional, digest-bound, and non-authorizing", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    const first = (await engine.buildRequest()).request;
+    assert.equal(
+      first.context.find((item) => item.label === "system:operator")?.content,
+      DEFAULT_SYSTEM_PROMPT,
+    );
+    assert.deepEqual(first.constraints.allowedPaths, ["a.txt"]);
+
+    await engine.setSystemPrompt("  Keep hunks exact.  ");
+    assert.deepEqual(ids(engine), [first.turnId]);
+    const edited = (await engine.buildRequest()).request;
+    assert.equal(
+      edited.context.find((item) => item.label === "system:operator")?.content,
+      "Keep hunks exact.",
+    );
+    assert.notEqual(edited.requestDigest, first.requestDigest);
+    assert.deepEqual(edited.constraints.allowedPaths, ["a.txt"]);
+
+    await engine.setSystemPrompt("");
+    const disabled = (await engine.buildRequest()).request;
+    assert.equal(
+      disabled.context.some((item) => item.label === "system:operator"),
+      false,
+    );
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("re-copying a built request allocates nothing and re-proves its digest", async () => {
   const { root, store, engine } = await fixture({ "a.txt": "old\n" });

@@ -67,6 +67,8 @@ export interface SessionState {
   updatedAt: string;
   task: string;
   acceptanceCriteria: string[];
+  /** Optional request-level instruction. Empty disables it. */
+  systemPrompt: string;
   template: TemplateId;
   selections: SourceSelection[];
   selectedSkills: string[];

@@ -6,7 +6,7 @@ import {
 } from "./context.js";
 import { packContext } from "./budget.js";
 import { canonicalize, sha256 } from "./canonical.js";
-import { templates } from "./templates.js";
+import { MAX_SYSTEM_PROMPT_CHARS, templates } from "./templates.js";
 import { decodeFrame, nearMisses, repairTransport } from "./transport.js";
 import { inspectPatch } from "./patch-policy.js";
 import {
@@ -238,6 +238,13 @@ export class Engine {
     this.state.acceptanceCriteria = criteria;
     await this.change({ type: "criteria_changed", count: criteria.length });
   }
+  async setSystemPrompt(prompt: string): Promise<void> {
+    const value = prompt.trim();
+    if (value.length > MAX_SYSTEM_PROMPT_CHARS)
+      throw new Error(`System prompt exceeds ${MAX_SYSTEM_PROMPT_CHARS} characters`);
+    this.state.systemPrompt = value;
+    await this.change({ type: "system_prompt_changed", enabled: value.length > 0 });
+  }
   async clearContinuation(): Promise<void> {
     const carried = this.state.continuation;
     if (!carried) throw new Error("There is no carried continuation");
@@ -418,6 +425,18 @@ export class Engine {
     const items: ContextItem[] = [];
     const required = new Set<string>();
     let i = 1;
+    if (this.state.systemPrompt) {
+      const item: ContextItem = {
+        id: `system-prompt-${i++}`,
+        kind: "instruction",
+        label: "system:operator",
+        content: this.state.systemPrompt,
+        priority: 100,
+        estimatedTokens: estimateTokens(this.state.systemPrompt),
+      };
+      items.push(item);
+      required.add(item.id);
+    }
     for (const name of this.state.selectedSkills)
       items.push(await this.context.skillItem(this.root, name, i++, this.skillRoots));
     if (this.state.continuation)

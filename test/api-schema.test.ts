@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addStructuredContext } from "../packages/server/src/api-schema.js";
+import { addStructuredContext, setSystemPrompt } from "../packages/server/src/api-schema.js";
 
 test("structured source selection is strict and distinguishes whole, closed, and open ranges", () => {
   assert.deepEqual(addStructuredContext.parse({ rev: 1, mode: "whole", path: "notes:12" }), {
@@ -34,4 +34,13 @@ test("structured source selection is strict and distinguishes whole, closed, and
       unknown: true,
     }),
   );
+});
+
+test("system prompt updates are strict, bounded, and may disable the prompt", () => {
+  assert.deepEqual(setSystemPrompt.parse({ rev: 1, systemPrompt: "" }), {
+    rev: 1,
+    systemPrompt: "",
+  });
+  assert.throws(() => setSystemPrompt.parse({ rev: 1, systemPrompt: "x".repeat(2001) }));
+  assert.throws(() => setSystemPrompt.parse({ rev: 1, systemPrompt: "ok", unknown: true }));
 });

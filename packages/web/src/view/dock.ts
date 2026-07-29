@@ -36,7 +36,7 @@ interface Rejection {
 /** Presentational only. The engine owns every one of these decisions; this just names the wall. */
 const STAGES = ["frame", "repair", "JSON", "binding", "schema", "policy", "git"] as const;
 const AT: ReadonlyArray<readonly [RegExp, string]> = [
-  [/^Response must be exactly one fenced json block/, "frame"],
+  [/^Response must be exactly one raw JSON object or fenced json block/, "frame"],
   [/^JSON parse failed/, "JSON"],
   [/does not match an open turn|does not match its recorded digest/, "binding"],
   [/^\s*[[{]/, "schema"],
@@ -586,7 +586,7 @@ export function mount(host: HTMLElement): void {
   feedback = el("div", { class: "stack stack-tight" });
   pasteBox = el("textarea", {
     class: "textarea dock-paste",
-    placeholder: "Paste the model's fenced json reply here — Ctrl/⌘+Enter accepts it",
+    placeholder: "Paste the model's raw JSON or fenced json reply — Ctrl/⌘+Enter accepts it",
     spellcheck: false,
     autocomplete: "off",
     onInput: () => {

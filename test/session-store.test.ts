@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../packages/infra/src/session-store.js";
 import { existsSync } from "node:fs";
+import { DEFAULT_SYSTEM_PROMPT } from "../packages/core/src/templates.js";
 test("event chain and projection verify, tampering fails", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
   const store = new SessionStore(root);
@@ -36,6 +37,25 @@ test("a projection predating skill support loads with no skills selected", async
     assert.deepEqual((await store.load(state.sessionId)).selectedSkills, []);
     // A field present in an unsupported shape is still malformed.
     await writeFile(path, JSON.stringify({ ...legacy, selectedSkills: "testing" }, null, 2));
+    await assert.rejects(store.load(state.sessionId), /Malformed session projection/);
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a projection predating system prompts loads the thin default and rejects malformed data", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  const store = new SessionStore(root);
+  try {
+    const state = await store.create("legacy");
+    await store.release();
+    const path = join(store.dir(state.sessionId), "state.json");
+    const legacy = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    delete legacy.systemPrompt;
+    await writeFile(path, JSON.stringify(legacy, null, 2));
+    assert.equal((await store.load(state.sessionId)).systemPrompt, DEFAULT_SYSTEM_PROMPT);
+    await writeFile(path, JSON.stringify({ ...legacy, systemPrompt: 42 }, null, 2));
     await assert.rejects(store.load(state.sessionId), /Malformed session projection/);
   } finally {
     await store.release();

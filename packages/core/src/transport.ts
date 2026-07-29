@@ -3,9 +3,13 @@ export interface Repair {
   position: number;
 }
 export function decodeFrame(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed;
   const match = /^\s*```json\r?\n([\s\S]*?)\r?\n```[ \t\r\n]*$/.exec(raw);
   if (!match || match[1]!.includes("```"))
-    throw new Error("Response must be exactly one fenced json block with no surrounding content");
+    throw new Error(
+      "Response must be exactly one raw JSON object or fenced json block with no surrounding content",
+    );
   return match[1]!;
 }
 export function repairTransport(input: string): { text: string; repairs: Repair[] } {

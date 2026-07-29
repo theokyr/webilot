@@ -13,9 +13,10 @@ export const HELP = `
 /sessions                    list sessions (* is current)
 /resume <name-or-id>         switch session
 /new [name]                  create a session
-/copy [name]                 copy task, template, context, and skills
+/copy [name]                 copy task, criteria, system prompt, template, context, and skills
 /task <text>                 set task (plain text also works)
 /criteria <a | b>            set acceptance criteria
+/system [text|off|reset]     show, edit, disable, or reset the thin system prompt
 /edit                        edit task in $VISUAL or $EDITOR
 /template <id>               implement | investigate | repair-patch | review | compact
 /add <path>[:start-end]      add source context

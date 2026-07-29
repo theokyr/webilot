@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   canonicalize,
+  DEFAULT_SYSTEM_PROMPT,
+  MAX_SYSTEM_PROMPT_CHARS,
   sha256,
   type ReadEventsOptions,
   type SessionStorePort,
@@ -60,6 +62,7 @@ export class SessionStore implements SessionStorePort {
       updatedAt: now,
       task: source?.task ?? "",
       acceptanceCriteria: source?.acceptanceCriteria ?? [],
+      systemPrompt: source?.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
       template: source?.template ?? "implement",
       selections: source?.selections ?? [],
       selectedSkills: source?.selectedSkills ?? [],
@@ -141,6 +144,12 @@ export class SessionStore implements SessionStorePort {
     // defaults; a present-but-wrong shape is still malformed.
     if (state.selectedSkills === undefined) state.selectedSkills = [];
     else if (!Array.isArray(state.selectedSkills)) throw new Error("Malformed session projection");
+    if (state.systemPrompt === undefined) state.systemPrompt = DEFAULT_SYSTEM_PROMPT;
+    else if (
+      typeof state.systemPrompt !== "string" ||
+      state.systemPrompt.length > MAX_SYSTEM_PROMPT_CHARS
+    )
+      throw new Error("Malformed session projection");
     if (state.openTurns === undefined)
       // A pre-open-turn projection recorded its one outstanding request in activeRequest.
       state.openTurns = state.activeRequest

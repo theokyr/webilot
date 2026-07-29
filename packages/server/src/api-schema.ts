@@ -14,6 +14,7 @@ export const copySession = strict({ ...rev, name: label.optional() });
 export const setName = strict({ ...rev, name: label });
 export const setTask = strict({ ...rev, task: z.string().max(20000) });
 export const setCriteria = strict({ ...rev, criteria: z.array(z.string().max(2000)).max(64) });
+export const setSystemPrompt = strict({ ...rev, systemPrompt: z.string().max(2000) });
 export const setTemplate = strict({
   ...rev,
   template: z.enum(["implement", "investigate", "repair-patch", "review", "compact"]),

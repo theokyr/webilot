@@ -222,7 +222,7 @@ function renderSessions(): void {
           onClick: () =>
             nameModal(
               "Fork session",
-              "Copies the task, criteria, template, selections, and skills. Turn history is not copied; use a handoff to continue this work in a new web chat.",
+              "Copies the task, criteria, system prompt, template, selections, and skills. Turn history is not copied; use a handoff to continue this work in a new web chat.",
               (name) => sessionAction("/api/sessions/copy", name ? { name } : {}),
             ),
         },

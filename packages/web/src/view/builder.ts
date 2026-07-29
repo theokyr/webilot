@@ -66,11 +66,13 @@ export function mount(host: HTMLElement): void {
   let opened: TemplateId | null = null;
   let serverTask = "";
   let serverCriteria = "";
+  let serverSystemPrompt = "";
 
   const sourceBrowser = createSourceBrowser();
   const previewBox = el("div", { class: "stack-tight" });
   const taskMark = el("span", { class: "badge" }, "saved");
   const criteriaMark = el("span", { class: "badge" }, "saved");
+  const systemPromptMark = el("span", { class: "badge" }, "saved");
 
   const taskBox = el("textarea", {
     class: "textarea",
@@ -91,6 +93,17 @@ export function mount(host: HTMLElement): void {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveCriteria();
     },
   });
+  const systemPromptBox = el("textarea", {
+    class: "textarea",
+    rows: 3,
+    maxLength: 2000,
+    spellcheck: false,
+    placeholder: "Empty disables the request-level system prompt.",
+    onInput: () => marks(),
+    onKeyDown: (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveSystemPrompt();
+    },
+  });
   const criteriaLines = (): string[] =>
     criteriaBox.value
       .split("\n")
@@ -100,10 +113,13 @@ export function mount(host: HTMLElement): void {
   function marks(): void {
     const taskDirty = taskBox.value !== serverTask;
     const criteriaDirty = criteriaLines().join("\n") !== serverCriteria;
+    const systemPromptDirty = systemPromptBox.value.trim() !== serverSystemPrompt;
     taskMark.className = taskDirty ? "badge badge-warn" : "badge";
     taskMark.textContent = taskDirty ? "unsaved" : "saved";
     criteriaMark.className = criteriaDirty ? "badge badge-warn" : "badge";
     criteriaMark.textContent = criteriaDirty ? "unsaved" : "saved";
+    systemPromptMark.className = systemPromptDirty ? "badge badge-warn" : "badge";
+    systemPromptMark.textContent = systemPromptDirty ? "unsaved" : "saved";
   }
 
   async function saveTask(): Promise<void> {
@@ -114,6 +130,11 @@ export function mount(host: HTMLElement): void {
     if (criteriaLines().join("\n") === serverCriteria)
       return setNotice("The acceptance criteria are unchanged.");
     await attempt(() => post("/api/session/criteria", { criteria: criteriaLines() }));
+  }
+  async function saveSystemPrompt(): Promise<void> {
+    const value = systemPromptBox.value.trim();
+    if (value === serverSystemPrompt) return setNotice("The system prompt is unchanged.");
+    await attempt(() => post("/api/session/system-prompt", { systemPrompt: value }));
   }
 
   async function refreshPreview(): Promise<void> {
@@ -347,11 +368,17 @@ export function mount(host: HTMLElement): void {
         empty("No session is open", "Create or resume a session in the left rail."),
       );
     }
-    if (state.task !== serverTask || state.acceptanceCriteria.join("\n") !== serverCriteria) {
+    if (
+      state.task !== serverTask ||
+      state.acceptanceCriteria.join("\n") !== serverCriteria ||
+      state.systemPrompt !== serverSystemPrompt
+    ) {
       serverTask = state.task;
       serverCriteria = state.acceptanceCriteria.join("\n");
+      serverSystemPrompt = state.systemPrompt;
       if (document.activeElement !== taskBox) taskBox.value = serverTask;
       if (document.activeElement !== criteriaBox) criteriaBox.value = serverCriteria;
+      if (document.activeElement !== systemPromptBox) systemPromptBox.value = serverSystemPrompt;
       marks();
     }
     const available = skillList.length
@@ -367,11 +394,45 @@ export function mount(host: HTMLElement): void {
       opened,
       serverTask,
       serverCriteria,
+      serverSystemPrompt,
     ]);
     if (key === panelKey) return;
     panelKey = key;
     replace(
       host,
+      section(
+        "System prompt",
+        "A short optional instruction embedded in and digest-bound to each request. It has no provider-granted system-role authority; clear it to disable it.",
+        el(
+          "div",
+          { class: "row row-tight" },
+          el("span", { class: "field-label" }, "request instruction"),
+          systemPromptMark,
+          el("span", { class: "spacer" }),
+          el(
+            "button",
+            {
+              class: "btn btn-sm btn-ghost",
+              type: "button",
+              onClick: () => {
+                systemPromptBox.value = serverSystemPrompt;
+                marks();
+              },
+            },
+            "Revert",
+          ),
+          el(
+            "button",
+            {
+              class: "btn btn-sm btn-primary",
+              type: "button",
+              onClick: () => void saveSystemPrompt(),
+            },
+            "Save",
+          ),
+        ),
+        systemPromptBox,
+      ),
       section(
         "Template",
         "Instruction text, packed verbatim into every request this session builds.",

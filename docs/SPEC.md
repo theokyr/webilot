@@ -91,6 +91,7 @@ A session has an immutable protocol ID and MAY have a mutable local name. State 
 
 - repository identity and storage location;
 - task and acceptance criteria;
+- an editable optional thin system prompt;
 - selected prompt template;
 - selected source ranges;
 - selected repository skills;
@@ -107,7 +108,7 @@ A session has an immutable protocol ID and MAY have a mutable local name. State 
 
 `openTurns` MUST be bounded by a configured cap. Exceeding it MUST evict the oldest open turn with an explicit `turn_expired` event and an operator-visible warning; it MUST NOT evict silently. A turn identifier consumed by an open, discarded, or expired turn MUST NOT be reused.
 
-`openTurns`, the ask ledger, recorded compactions, and chat-epoch metadata MUST survive task, criteria, template, selection, and skill changes. Only the packing projection and the accepted response, patch, and patch review are invalidated by such a change.
+`openTurns`, the ask ledger, recorded compactions, and chat-epoch metadata MUST survive task, criteria, system-prompt, template, selection, and skill changes. Only the packing projection and the accepted response, patch, and patch review are invalidated by such a change.
 
 `activeRequest` names the request that authorized the currently accepted response and patch. It is not the outstanding request; outstanding requests are enumerated by `openTurns`.
 
@@ -115,7 +116,7 @@ Chat-epoch metadata is local operator affordance. It MUST NOT enter a protocol e
 
 Local session names MUST NOT enter protocol envelopes or replace the immutable session ID. A process MUST NOT implicitly resume a prior session; `--session` names the fresh session, and resuming an existing one requires an explicit operator action or the explicit `--resume` flag.
 
-Copying a session MUST allocate a new protocol ID and copy task, template, source selections, and skill selections. It MUST NOT copy active request or response envelopes, packed-context projections, open turns, ask ledger, compactions, or turn artifacts. The copy starts at turn `0001` and records its source session in an event.
+Copying a session MUST allocate a new protocol ID and copy task, acceptance criteria, system prompt, template, source selections, and skill selections. It MUST NOT copy active request or response envelopes, packed-context projections, open turns, ask ledger, compactions, or turn artifacts. The copy starts at turn `0001` and records its source session in an event.
 
 Copying a session discards history by design and is not the mechanism for continuing work in a new web chat. Continuing in a new chat MUST retain the same session identity and MUST use a handoff context item.
 
@@ -131,7 +132,7 @@ Source context reaching EOF MUST encode whether the file has a final newline usi
 
 ### 5.3 Session Events
 
-Every meaningful state transition and external process result MUST append a typed event. Recoverable event categories include session creation, naming, copying and switching; task, criteria and template changes; context and skill additions/removals; request construction; request re-copy and outbound disclosure; turn discard, expiry, and labelling; candidate receipt prior to binding; raw response receipt; repair; rejection or acceptance; ask resolution, grant, and refusal; command approval and execution; compaction acceptance; handoff inclusion; chat port; continuation clearing; patch check; and patch application.
+Every meaningful state transition and external process result MUST append a typed event. Recoverable event categories include session creation, naming, copying and switching; task, criteria, system-prompt, and template changes; context and skill additions/removals; request construction; request re-copy and outbound disclosure; turn discard, expiry, and labelling; candidate receipt prior to binding; raw response receipt; repair; rejection or acceptance; ask resolution, grant, and refusal; command approval and execution; compaction acceptance; handoff inclusion; chat port; continuation clearing; patch check; and patch application.
 
 Events MUST retain enough identity and diagnostic information to explain what happened without trusting the mutable projection. Secrets and unnecessary full duplicates SHOULD NOT be added to events when an immutable turn artifact already holds the evidence.
 
@@ -159,6 +160,8 @@ A request contains:
 The digest MUST be lowercase SHA-256 over the UTF-8 bytes of the request object before `requestDigest` is attached, serialized using the JSON Canonicalization Scheme defined by RFC 8785. Implementations MUST reject strings that cannot be represented as valid Unicode before canonicalization and MUST NOT apply an additional Unicode-normalization transform. The digest is a request correlation and replay-binding value, not a signature or proof that the outbound request was delivered without alteration.
 
 Allowed patch paths MUST derive solely from source selections included for the request. Instruction/skill context MUST NOT authorize a path. Labels and content MUST use repository-relative paths and MUST NOT disclose the absolute repository root.
+
+When enabled, the system prompt MUST be packed whole as a required priority-100 instruction context item labeled `system:operator`, MUST be covered by `requestDigest`, and MUST NOT authorize a patch path. It MUST be omitted when disabled. The reference default SHOULD remain thin and address transport- and diff-shape mistakes rather than duplicate the task or template. A browser adapter MUST NOT imply that request-level text has provider-granted system-role authority.
 
 An allowed path MUST be taken from the selection that produced the context item. A human-readable label is a display artifact whose `path:range` shape is ambiguous for paths containing a colon; re-parsing one to recover a path can authorize a file the operator never selected.
 
@@ -232,7 +235,7 @@ Including a handoff is an outbound disclosure of prior task text, notes, and pat
 
 The reference workflow exposes `implement`, `investigate`, `repair-patch`, `review`, and `compact` templates. A template supplies stable behavioral instructions while the task and acceptance criteria describe the current goal. The `compact` template is the dedicated compaction template of §6.6: it packs turn history instead of source selections, so its `allowedPaths` is empty and it authorizes nothing.
 
-Changing task, criteria, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn. Re-copying an already-built request MUST NOT allocate a turn.
+Changing task, criteria, system prompt, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn. Re-copying an already-built request MUST NOT allocate a turn.
 
 Changing the task MUST clear any carried continuation, because a continuation written for an abandoned task would otherwise ride into an unrelated request.
 
@@ -324,9 +327,9 @@ On acceptance the raw candidate MUST additionally be recorded under the resolved
 
 ### 12.2 Frame Decoding
 
-The preferred response is exactly one Markdown block whose opener is `````json`` and closer is ``````, each on its own line, with only the JSON object inside. The decoder MUST reject surrounding prose, wrong or missing language labels, nested fences, multiple blocks, and trailing content. Whitespace surrounding the frame carries no content and MUST be tolerated, because copying a rendered block routinely appends a trailing newline.
+The decoder MUST accept either one raw JSON object or exactly one Markdown block whose opener is `````json`` and closer is ``````, each on its own line, with only the JSON object inside. It MUST reject surrounding prose, wrong or missing language labels, nested fences, multiple blocks, and trailing content. Whitespace surrounding either frame carries no content and MUST be tolerated, because copying rendered content routinely appends a trailing newline. A raw JSON frame MAY contain backticks inside its JSON strings.
 
-Legacy raw JSON MAY be accepted; the reference implementation rejects it. Removing the exact outer frame is deterministic decoding, not transport repair.
+Recognizing raw JSON or removing the exact outer Markdown frame is deterministic decoding, not transport repair.
 
 ### 12.3 Conservative Repair
 
@@ -348,7 +351,7 @@ If frame decoding succeeds but parsing fails, diagnostics MUST report counts and
 The engine MUST validate in this order:
 
 1. Preserve raw input under its binding-independent name and append the receipt event.
-2. Decode the exact frame.
+2. Decode the exact raw or fenced frame.
 3. Apply only allowed transport repairs and preserve the repaired candidate.
 4. Parse JSON.
 5. Bind session, turn, and request digest to exactly one open turn.
@@ -446,7 +449,7 @@ A session MAY have several open turns. A rejected response consumes none of them
 
 The UI behaves more like a persistent Git tool than a chat transcript. It renders session and task identity, selected template and context, included/omitted packing, estimated token pressure, the open turns and which of them a build or copy defaults to, response status, actions, and diagnostics. A command prompt remains available at the bottom.
 
-Recoverable commands include session listing, naming, creation, copying and resume; task, criteria and template editing; adding/removing source context and skills; request building/copying; open-turn listing, labelling and discard; request re-copy; continuation clearing; handoff arming and preview; compaction; ask grant and denial; command-output attachment; response import; patch checking; and explicit patch application.
+Recoverable commands include session listing, naming, creation, copying and resume; task, criteria, system-prompt, and template editing; adding/removing source context and skills; request building/copying; open-turn listing, labelling and discard; request re-copy; continuation clearing; handoff arming and preview; compaction; ask grant and denial; command-output attachment; response import; patch checking; and explicit patch application.
 
 Other adapters MAY present these operations differently, but each MUST expose the same disclosure gate before any outbound copy, the same distinction between locally derived facts and model prose, and the same requirement of an explicit action before a patch is applied.
 
@@ -470,7 +473,7 @@ Diagnostics MUST distinguish raw and repaired candidates. They MUST NOT describe
 
 ## 20. Compatibility And Recovery
 
-Raw JSON responses are rejected; response transport MUST use the exact frame. The POC carries no compatibility layer for superseded session projections.
+Raw JSON and exact fenced JSON responses are accepted. The POC carries no compatibility layer for superseded session projections beyond documented safe defaults for newly introduced fields.
 
 On startup after interruption, the state projection is the fast-loading index only after its event hash and the event chain have been verified. Events and artifacts remain the evidence authority. Recovery tooling MAY reconstruct a projection from verified events and artifacts only through an explicit operator action, and MUST NOT silently promote an unaccepted raw candidate to active response state.
 
@@ -480,7 +483,7 @@ Focused behavioral tests SHOULD cover at least:
 
 - strict request/response schemas and unknown-field rejection;
 - RFC 8785 canonicalization fixtures, sequential turn overflow, deterministic digest calculation, and identity mismatch rejection;
-- exact code-block framing and rejection of raw JSON;
+- exact raw and code-block framing, including rejection of surrounding prose;
 - every allowed repair and nearby cases that must not be repaired;
 - raw-before-parse persistence and retry behavior;
 - whole-item budgeting and omitted-item reporting;

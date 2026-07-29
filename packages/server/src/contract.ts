@@ -129,6 +129,8 @@ export interface Snapshot {
   };
   task: string;
   acceptanceCriteria: string[];
+  /** Empty disables the request-level system prompt. */
+  systemPrompt: string;
   template: TemplateId;
   selections: Selection[];
   skills: { available: string[]; selected: string[] };

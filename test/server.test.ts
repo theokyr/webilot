@@ -121,7 +121,7 @@ test("a session lock is taken only on demand and released by shutdown", async ()
   }
 });
 
-test("structured context coordinates preserve multiple regions for one file", async () => {
+test("web session edits preserve the system prompt and structured source regions", async () => {
   const root = await repository();
   const server = await createServer({ repository: root, port: 0, token: TOKEN });
   const base = `http://127.0.0.1:${server.port}`;
@@ -135,10 +135,32 @@ test("structured context coordinates preserve multiple regions for one file", as
   try {
     const created = (await (await send("/api/sessions", { rev: 0 })).json()) as {
       rev: number;
+      snapshot: { systemPrompt: string };
     };
+    assert.match(created.snapshot.systemPrompt, /line annotation/);
+    const promptedResponse = await send("/api/session/system-prompt", {
+      rev: created.rev,
+      systemPrompt: "Keep hunk counts exact.",
+    });
+    assert.equal(promptedResponse.status, 200);
+    const prompted = (await promptedResponse.json()) as {
+      rev: number;
+      snapshot: { systemPrompt: string };
+    };
+    assert.equal(prompted.snapshot.systemPrompt, "Keep hunk counts exact.");
+    assert.equal(
+      (
+        await send("/api/session/system-prompt", {
+          rev: prompted.rev,
+          systemPrompt: "",
+          unknown: true,
+        })
+      ).status,
+      400,
+    );
     const first = (await (
       await send("/api/context/selection", {
-        rev: created.rev,
+        rev: prompted.rev,
         mode: "range",
         path: "a.txt",
         start: 1,
