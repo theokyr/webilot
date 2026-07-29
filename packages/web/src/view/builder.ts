@@ -8,7 +8,6 @@
  */
 
 import type {
-  FilePreview,
   RequestPreview,
   Selection,
   SkillEntry,
@@ -16,10 +15,9 @@ import type {
   TemplateId,
 } from "@webilot/server";
 import { attempt, getJson, post } from "../api.js";
-import { bytes, el, mount as replace, openModal, tokens } from "../dom.js";
+import { bytes, el, mount as replace, tokens } from "../dom.js";
 import { setNotice, snapshot, subscribe } from "../state.js";
-
-const FILE_LIMIT = 200;
+import { createSourceBrowser } from "./source-browser.js";
 
 function reason(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -42,6 +40,7 @@ function chip(kind: string, label: string, count: number, omitted: boolean): HTM
       class: `chip chip-${kind}${omitted ? " chip-omitted" : ""}`,
       title: `${kind} item, ${count} estimated tokens${omitted ? ", omitted by the budget" : ""}`,
     },
+    el("span", { class: "chip-kind" }, kind),
     el("span", { class: "trunc" }, label),
     el("span", { class: "num dim" }, tokens(count)),
   );
@@ -59,8 +58,6 @@ function empty(title: string, hint: string): HTMLElement {
 export function mount(host: HTMLElement): void {
   let templateList: TemplateEntry[] = [];
   let skillList: SkillEntry[] = [];
-  let fileList: string[] = [];
-  let fileNote = "";
   let preview: RequestPreview | null = null;
   let previewNote = "";
   let previewKey = "";
@@ -69,9 +66,8 @@ export function mount(host: HTMLElement): void {
   let opened: TemplateId | null = null;
   let serverTask = "";
   let serverCriteria = "";
-  let filesTimer = 0;
 
-  const results = el("div", { class: "stack-tight" });
+  const sourceBrowser = createSourceBrowser();
   const previewBox = el("div", { class: "stack-tight" });
   const taskMark = el("span", { class: "badge" }, "saved");
   const criteriaMark = el("span", { class: "badge" }, "saved");
@@ -95,17 +91,6 @@ export function mount(host: HTMLElement): void {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveCriteria();
     },
   });
-  const filterBox = el("input", {
-    class: "input input-sm input-mono",
-    placeholder: "filter tracked files",
-    spellcheck: false,
-    autocomplete: "off",
-    onInput: () => {
-      clearTimeout(filesTimer);
-      filesTimer = setTimeout(() => void loadFiles(), 160);
-    },
-  });
-
   const criteriaLines = (): string[] =>
     criteriaBox.value
       .split("\n")
@@ -131,20 +116,6 @@ export function mount(host: HTMLElement): void {
     await attempt(() => post("/api/session/criteria", { criteria: criteriaLines() }));
   }
 
-  async function loadFiles(): Promise<void> {
-    const query = filterBox.value.trim();
-    try {
-      fileList = await getJson<string[]>(
-        `/api/files?q=${encodeURIComponent(query)}&limit=${FILE_LIMIT}`,
-      );
-      fileNote = "";
-    } catch (cause) {
-      fileList = [];
-      fileNote = reason(cause);
-    }
-    paintFiles();
-  }
-
   async function refreshPreview(): Promise<void> {
     const state = snapshot();
     const seq = ++previewSeq;
@@ -165,152 +136,6 @@ export function mount(host: HTMLElement): void {
       previewNote = reason(cause);
     }
     paintPreview();
-  }
-
-  function addSelection(spec: string): void {
-    void attempt(() => post("/api/context", { spec }));
-  }
-
-  /** Shows the exact bytes the packer would emit for a path and range before anything selects it. */
-  function inspect(path: string): void {
-    openModal((close) => {
-      const body = el("div", { class: "stack-tight" }, el("div", { class: "skeleton" }));
-      const start = el("input", {
-        class: "input input-sm",
-        placeholder: "start line",
-        spellcheck: false,
-        autocomplete: "off",
-        onChange: () => void load(),
-      });
-      const end = el("input", {
-        class: "input input-sm",
-        placeholder: "end line (blank runs to EOF)",
-        spellcheck: false,
-        autocomplete: "off",
-        onChange: () => void load(),
-      });
-      const spec = (): string =>
-        start.value.trim() ? `${path}:${start.value.trim()}-${end.value.trim()}` : path;
-      async function load(): Promise<void> {
-        const query = new URLSearchParams({ path });
-        if (start.value.trim()) {
-          query.set("start", start.value.trim());
-          query.set("end", end.value.trim());
-        }
-        try {
-          const file = await getJson<FilePreview>(`/api/file?${query.toString()}`);
-          replace(
-            body,
-            el(
-              "div",
-              { class: "row row-tight" },
-              el("span", { class: "badge badge-verified" }, "exact packed bytes"),
-              el("span", { class: "path trunc" }, file.label),
-              el("span", { class: "spacer" }),
-              el("span", { class: "num dim" }, `≈${tokens(file.estimatedTokens)} tok`),
-            ),
-            el("pre", { class: "pre" }, file.content),
-            el(
-              "p",
-              { class: "hint" },
-              "The [[webilot:eof …]] sentinel is part of the item: it records whether the source ended with a newline, which unified-diff matching distinguishes.",
-            ),
-          );
-        } catch (cause) {
-          replace(body, el("div", { class: "field-error" }, reason(cause)));
-        }
-      }
-      void load();
-      return el(
-        "div",
-        { class: "stack" },
-        el("h2", { class: "h3 path" }, path),
-        el(
-          "div",
-          { class: "row row-tight" },
-          el("span", { class: "label" }, "lines"),
-          start,
-          end,
-          el("span", { class: "spacer" }),
-          el(
-            "button",
-            { class: "btn btn-sm btn-ghost", type: "button", onClick: () => void load() },
-            "Reload",
-          ),
-        ),
-        body,
-        el(
-          "div",
-          { class: "row right" },
-          el("button", { class: "btn btn-ghost", type: "button", onClick: close }, "Close"),
-          el(
-            "button",
-            {
-              class: "btn btn-primary",
-              type: "button",
-              onClick: () => {
-                const value = spec();
-                close();
-                addSelection(value);
-              },
-            },
-            "Add to context",
-          ),
-        ),
-      );
-    });
-  }
-
-  function paintFiles(): void {
-    replace(
-      results,
-      fileNote ? el("div", { class: "field-error" }, fileNote) : null,
-      fileList.length
-        ? el(
-            "ul",
-            { class: "list" },
-            ...fileList.map((path) =>
-              el(
-                "li",
-                { class: "list-item" },
-                el(
-                  "div",
-                  { class: "row row-tight" },
-                  el(
-                    "button",
-                    {
-                      class: "list-item-title path trunc",
-                      type: "button",
-                      title: "Preview the exact packed bytes and pick a line range",
-                      onClick: () => inspect(path),
-                    },
-                    path,
-                  ),
-                  el("span", { class: "spacer" }),
-                  el(
-                    "button",
-                    {
-                      class: "btn btn-sm btn-ghost",
-                      type: "button",
-                      title: "Select the whole file as source context",
-                      onClick: () => addSelection(path),
-                    },
-                    "+ whole",
-                  ),
-                ),
-              ),
-            ),
-          )
-        : fileNote
-          ? null
-          : empty(
-              "No tracked file matches",
-              "The list comes from git ls-files in this repository.",
-            ),
-      fileList.length >= FILE_LIMIT
-        ? el("p", { class: "hint" }, `Showing the first ${FILE_LIMIT}; narrow the filter.`)
-        : null,
-    );
   }
 
   function paintPreview(): void {
@@ -471,15 +296,24 @@ export function mount(host: HTMLElement): void {
     return el(
       "span",
       { class: "chip chip-source", title: `selection ${selection.index}` },
+      el("span", { class: "chip-kind" }, "source"),
       el("span", { class: "trunc" }, selection.label),
       el(
         "button",
         {
           class: "chip-remove",
           type: "button",
-          title: "Remove this selection",
-          onClick: () =>
-            void attempt(() => post("/api/context/remove", { value: String(selection.index) })),
+          aria: { label: `Remove ${selection.label}` },
+          onClick: (event) => {
+            const button = event.currentTarget as HTMLButtonElement;
+            if (button.disabled) return;
+            button.disabled = true;
+            void attempt(() =>
+              post("/api/context/remove", { value: String(selection.index) }),
+            ).finally(() => {
+              if (button.isConnected) button.disabled = false;
+            });
+          },
         },
         "×",
       ),
@@ -609,7 +443,26 @@ export function mount(host: HTMLElement): void {
       ),
       section(
         "Source context",
-        "Selected source is the only thing that authorizes a patch path.",
+        "Selected source is durable session state and the only thing that authorizes a patch path.",
+        el(
+          "div",
+          { class: "row row-tight" },
+          el(
+            "button",
+            {
+              id: "source-browser-trigger",
+              class: "btn btn-primary",
+              type: "button",
+              onClick: () => sourceBrowser.open(),
+            },
+            "Browse files and lines",
+          ),
+          el(
+            "span",
+            { class: "hint" },
+            "Choose several independent regions from the same file when needed.",
+          ),
+        ),
         state.selections.length
           ? el("div", { class: "row row-tight" }, ...state.selections.map(selectionChip))
           : el("p", { class: "hint" }, "Nothing selected; a patch would have no authorized path."),
@@ -628,8 +481,6 @@ export function mount(host: HTMLElement): void {
               ),
             )
           : null,
-        el("div", { class: "row row-tight" }, filterBox),
-        results,
       ),
       section(
         "Skills",
@@ -669,6 +520,7 @@ export function mount(host: HTMLElement): void {
 
   function render(): void {
     paint();
+    sourceBrowser.sync();
     const state = snapshot();
     const key = state ? `${state.rev}` : "";
     if (key === previewKey) return;
@@ -685,7 +537,6 @@ export function mount(host: HTMLElement): void {
     }
     panelKey = "";
     paint();
-    await loadFiles();
   }
 
   subscribe(render);

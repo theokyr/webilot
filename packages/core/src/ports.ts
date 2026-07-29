@@ -8,6 +8,8 @@ import type {
 
 export interface ContextPort {
   sourceItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
+  /** Bounded source read for an interactive preview; it grants no selection or authority. */
+  previewItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
   discoverSkills(root: string, extraRoots: string[]): Promise<string[]>;
   skillItem(root: string, name: string, index: number, extraRoots: string[]): Promise<ContextItem>;
 }
@@ -36,6 +38,7 @@ export interface RepositoryPort {
   checkPatch(root: string, patch: string): Promise<ProcessResult>;
   applyPatch(root: string, patch: string): Promise<ProcessResult>;
   fingerprintPaths(root: string, paths: string[]): Promise<FileFingerprint[]>;
+  /** Tracked and visible untracked files after repository-ignore and generated-directory policy. */
   listFiles(root: string): Promise<string[]>;
   /** Fixed-string only; a model-supplied regular expression is an unreviewable filter. */
   searchFixed(root: string, query: string, scope?: string): Promise<SearchHit[]>;

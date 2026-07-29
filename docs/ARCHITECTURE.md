@@ -42,7 +42,7 @@ flowchart LR
 
 - `packages/domain`: strict Zod schemas and state types. No I/O.
 - `packages/core`: deterministic context rules, budgets, protocol and patch policy, plus the UI-independent application engine expressed through ports.
-- `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
+- `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters. The Git adapter owns repository inventory and fixed-search filtering: it applies standard Git ignores and the mandatory `node_modules`/`bin`/`obj` directory exclusions before an adapter can render results. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
 - `packages/tui`: interactive terminal adapter; it contains no patch policy.
 - `extensions/visual-studio-code`: editor adapter; it bundles and invokes the application service directly, while editor selection, clipboard, rendering, and explicit operator confirmation remain UI concerns.
 - `packages/cli`: composition and argument parsing for interactive and non-interactive use.
@@ -76,7 +76,9 @@ An interactive or programmatic invocation creates a session with a new immutable
 
 Copying creates a new session ID and records the source session in a typed event. It copies task, template, source selections, and skill selections, but not active envelopes, packed-context projections, open turns, the ask ledger, compactions, responses, or turn artifacts. The copied session rebuilds context and starts at turn `0001`; the two sessions then evolve independently. Copying is therefore a fork, not the way to continue work in a new web chat — that is what a handoff is for.
 
-Context selections are durable state. The UI renders repository-relative filenames and line ranges, including open-ended ranges through EOF, and operators may remove a selection by displayed index or exact path. Open-ended selections remain open in state so later request builds include the current end of the file. Context reaching EOF carries explicit final-newline metadata because unified-diff matching distinguishes a terminated final line from an unterminated one. Selection changes invalidate the previous packing projection.
+Context selections are durable state. The UI renders repository-relative filenames and numbered line ranges, including several separately removable regions from one file and open-ended ranges through EOF. Every region remains its own whole context item, while authorization deduplicates the underlying path. Open-ended selections remain open in state so later request builds include the current end of the file. Context reaching EOF carries explicit final-newline metadata because unified-diff matching distinguishes a terminated final line from an unterminated one. Selection changes invalidate the previous packing projection.
+
+The filtered inventory is an affordance rather than an authorization boundary. Exact ignored or generated paths may still be selected deliberately; the filesystem context adapter independently normalizes the path, resolves its canonical target inside the repository, and reads a regular UTF-8 file.
 
 Skills are discovered from `.github/skills/<name>/SKILL.md` and optional explicit roots with the same `<name>/SKILL.md` shape. Names resolve case-insensitively across all roots; duplicates are rejected. The engine reloads each selected file when it builds a request, then packs the complete Markdown as priority-100 context labeled `skill:<name>`. Skills are whole-item context and never enter the request's patch allowlist unless separately selected as source.
 

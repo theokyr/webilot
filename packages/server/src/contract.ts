@@ -314,6 +314,9 @@ export interface AddContextBody extends RevBody {
   /** `path`, `path:12`, `path:12-40`, or `path:12-` for open-ended. */
   spec: string;
 }
+export type AddStructuredContextBody =
+  | (RevBody & { mode: "whole"; path: string })
+  | (RevBody & { mode: "range"; path: string; start: number; end: number | null });
 export interface RemoveContextBody extends RevBody {
   /** A 1-based index, a path, or a selection label. */
   value: string;

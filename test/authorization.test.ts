@@ -74,6 +74,18 @@ test("repeated selections of one file authorize that path exactly once", async (
     await engine.addSelection({ path: "a.txt", start: 3, end: null });
     const { request } = await engine.buildRequest();
     assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+    assert.deepEqual(
+      request.context.filter((item) => item.kind === "source").map((item) => item.label),
+      ["a.txt:1", "a.txt:3-"],
+    );
+    assert.deepEqual((await store.load(engine.state.sessionId)).selections, [
+      { path: "a.txt", start: 1, end: 1 },
+      { path: "a.txt", start: 3, end: null },
+    ]);
+    await assert.rejects(
+      engine.addSelection({ path: "a.txt", start: 1, end: 1 }),
+      /already selected/,
+    );
   } finally {
     await store.release();
     await rm(root, { recursive: true, force: true });

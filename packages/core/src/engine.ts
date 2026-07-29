@@ -1,4 +1,9 @@
-import { estimateTokens, normalizeRepositoryPath, selectionLabel } from "./context.js";
+import {
+  estimateTokens,
+  normalizeRepositoryPath,
+  normalizeSelection,
+  selectionLabel,
+} from "./context.js";
 import { packContext } from "./budget.js";
 import { canonicalize, sha256 } from "./canonical.js";
 import { templates } from "./templates.js";
@@ -246,11 +251,12 @@ export class Engine {
     await this.change({ type: "template_changed", template });
   }
   async addSelection(selection: SourceSelection): Promise<void> {
-    await this.context.sourceItem(this.root, selection, 1);
-    const label = selectionLabel(selection);
+    const normalized = normalizeSelection(selection);
+    await this.context.sourceItem(this.root, normalized, 1);
+    const label = selectionLabel(normalized);
     if (this.state.selections.some((s) => selectionLabel(s) === label))
       throw new Error(`Context already selected: ${label}`);
-    this.state.selections.push(selection);
+    this.state.selections.push(normalized);
     await this.change({ type: "context_added", label });
   }
   async removeSelection(value: string): Promise<void> {

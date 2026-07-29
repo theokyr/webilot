@@ -19,6 +19,7 @@ import {
   type Child,
 } from "../dom.js";
 import { health, setNotice, snapshot, subscribe } from "../state.js";
+import { filePreviewLineCount } from "./source-browser-model.js";
 
 /**
  * The ask ledger. Every card separates three things that must never be confused: what the web
@@ -102,7 +103,7 @@ async function preview(id: string, params: URLSearchParams): Promise<void> {
     const file = await getJson<FilePreview>(`/api/file?${params.toString()}`);
     resolutions.set(id, {
       label: file.label,
-      lines: file.content.split("\n").length,
+      lines: filePreviewLineCount(file.content),
       tokens: file.estimatedTokens,
     });
   } catch (cause) {

@@ -131,7 +131,7 @@ A response may answer any turn the harness still lists as open, not only the new
 ]}
 ```
 
-A `file` ask names one repository-relative path and an optional inclusive line range; `end` may be `null` for a range through the current end of file. A glob is not a path and is refused. A `search` ask is a fixed string, never a regular expression, with an optional scope glob; it returns path, line, and a capped excerpt rather than file content. Ask identifiers come from the position of the ask in the accepted envelope; a model-supplied identifier is ignored. Granting a `file` ask adds an ordinary source selection, which is what authorizes its path on the next turn. Refusals are carried back in the `asks:<turnId>` evidence item so the same request is not repeated.
+A `file` ask names one repository-relative path and an optional inclusive line range; `end` may be `null` for a range through the current end of file. A glob is not a path and is refused. A `search` ask is a fixed string, never a regular expression, with an optional conservative repository-relative scope glob using `*`, `**`, or `?`; Git pathspec magic, absolute paths, traversal, and ambiguous `**` placement are refused. Search returns path, line, and a capped excerpt rather than file content. Ask identifiers come from the position of the ask in the accepted envelope; a model-supplied identifier is ignored. Granting a `file` ask adds an ordinary source selection, which is what authorizes its path on the next turn. Refusals are carried back in the `asks:<turnId>` evidence item so the same request is not repeated.
 
 ### Command Asks
 

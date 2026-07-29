@@ -2,7 +2,20 @@ import { spawn } from "node:child_process";
 import { lstat, readFile, readlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { FileFingerprint } from "@webilot/domain";
-import { sha256, type ProcessResult, type RepositoryPort, type SearchHit } from "@webilot/core";
+import {
+  normalizeSearchScope,
+  sha256,
+  type ProcessResult,
+  type RepositoryPort,
+  type SearchHit,
+} from "@webilot/core";
+
+const NEVER_INDEX_DIRECTORY_NAMES = new Set(["node_modules", "bin", "obj"]);
+const NEVER_INDEX_EXCLUDES = [...NEVER_INDEX_DIRECTORY_NAMES].map((name) => `--exclude=${name}/`);
+const NEVER_INDEX_PATHSPECS = [...NEVER_INDEX_DIRECTORY_NAMES].map(
+  (name) => `:(exclude,glob,icase)**/${name}/**`,
+);
+
 async function git(root: string, args: string[], stdin?: string): Promise<ProcessResult> {
   return new Promise((resolveResult, reject) => {
     const child = spawn("git", args, {
@@ -60,11 +73,46 @@ export async function fingerprintPaths(root: string, paths: string[]): Promise<F
   return out;
 }
 
+/** Ignore policy applies to directory components only, case-insensitively. */
+export function isIndexablePath(path: string): boolean {
+  const parents = path.split("/").slice(0, -1);
+  return !parents.some((part) => NEVER_INDEX_DIRECTORY_NAMES.has(part.toLowerCase()));
+}
+
+async function ignoredTrackedFiles(root: string): Promise<Set<string>> {
+  const out = await git(root, [
+    "ls-files",
+    "--cached",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ".",
+    ...NEVER_INDEX_PATHSPECS,
+  ]);
+  if (out.code) throw new Error(`Cannot apply repository ignores: ${out.stderr.trim()}`);
+  return new Set(out.stdout.split("\0").filter(Boolean));
+}
+
 export async function listFiles(root: string): Promise<string[]> {
   // -z: a path may contain a newline, which would otherwise desync every entry after it.
-  const out = await git(root, ["ls-files", "-co", "--exclude-standard", "-z"]);
+  const [out, ignored] = await Promise.all([
+    git(root, [
+      "ls-files",
+      "-co",
+      "--exclude-standard",
+      ...NEVER_INDEX_EXCLUDES,
+      "-z",
+      "--",
+      ".",
+      ...NEVER_INDEX_PATHSPECS,
+    ]),
+    ignoredTrackedFiles(root),
+  ]);
   if (out.code) throw new Error(`Cannot list repository files: ${out.stderr.trim()}`);
-  const paths = new Set(out.stdout.split("\0").filter(Boolean));
+  const paths = new Set(
+    out.stdout.split("\0").filter((path) => path && !ignored.has(path) && isIndexablePath(path)),
+  );
   return [...paths].sort((a, b) => a.localeCompare(b));
 }
 
@@ -87,24 +135,38 @@ export async function searchFixed(
   // -F is load-bearing: a model-supplied regular expression is an unreviewable disclosure
   // filter and an unbounded-backtracking hazard. -z prints the path verbatim before a NUL, so
   // a colon in a path cannot be mistaken for the line-number separator.
-  const args = ["grep", "--no-color", "-nIFz", "-e", query, "--"];
-  if (scope) args.push(scope);
-  const out = await git(root, args);
+  const args = [
+    "grep",
+    "--no-color",
+    "-nIFz",
+    "-e",
+    query,
+    "--",
+    scope === undefined ? "." : `:(glob)${normalizeSearchScope(scope)}`,
+    ...NEVER_INDEX_PATHSPECS,
+  ];
+  const [out, ignored] = await Promise.all([git(root, args), ignoredTrackedFiles(root)]);
   if (out.code !== 0 && out.code !== 1)
     throw new Error(`Repository search failed: ${out.stderr.trim()}`);
   const hits: SearchHit[] = [];
-  for (const record of out.stdout.split("\n")) {
-    if (hits.length >= SEARCH_MAX_HITS) break;
-    const pathEnd = record.indexOf("\0");
-    const lineEnd = pathEnd < 0 ? -1 : record.indexOf("\0", pathEnd + 1);
-    if (lineEnd < 0) continue;
-    const line = Number(record.slice(pathEnd + 1, lineEnd));
+  let offset = 0;
+  while (offset < out.stdout.length) {
+    const pathEnd = out.stdout.indexOf("\0", offset);
+    const lineEnd = pathEnd < 0 ? -1 : out.stdout.indexOf("\0", pathEnd + 1);
+    if (lineEnd < 0) break;
+    const recordEnd = out.stdout.indexOf("\n", lineEnd + 1);
+    if (recordEnd < 0) break;
+    const path = out.stdout.slice(offset, pathEnd);
+    offset = recordEnd + 1;
+    if (ignored.has(path) || !isIndexablePath(path)) continue;
+    const line = Number(out.stdout.slice(pathEnd + 1, lineEnd));
     if (!Number.isSafeInteger(line) || line < 1) continue;
     hits.push({
-      path: record.slice(0, pathEnd),
+      path,
       line,
-      excerpt: capBytes(record.slice(lineEnd + 1), SEARCH_EXCERPT_BYTES),
+      excerpt: capBytes(out.stdout.slice(lineEnd + 1, recordEnd), SEARCH_EXCERPT_BYTES),
     });
+    if (hits.length >= SEARCH_MAX_HITS) break;
   }
   return hits;
 }

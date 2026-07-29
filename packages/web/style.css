@@ -19,13 +19,19 @@
    SHELL (owned by main.ts; region ids are the view mount points)
      .app .topbar .topbar-row .busy-bar .tray .rail .main .inspector .inspector-body .dock
      .modal-host .backdrop .modal  .fatal  .brand .brand-mark .brand-name
+     .source-browser .source-browser-title .source-browser-grid .source-browser-files
+     .source-tree-pane .source-tree .source-tree-group .source-tree-item .source-tree-row
+     .source-tree-directory .source-tree-file .source-tree-chevron .source-tree-filemark
+     .source-tree-name .source-tree-limit .source-browser-state .source-viewer-pane
+     .source-browser-placeholder .source-viewer-head .source-regions .source-draft .source-code
+     .source-line .source-line-number .source-line-code .source-eof .source-preview-note
      .rail-section .rail-title .rail-actions .rail-list  .lock .lock-owner .lock-hint
      #rail-sessions #rail-turns #timeline #panel-prompt #panel-patch #panel-asks #panel-events
      #panel-handoff #dock #modal #tray #topbar #busy
    FLOW / TEXT
      .stack .stack-tight .row .row-tight .row.right .spacer .grow .divider .panel .scroll
      .h1 .h2 .h3 .label .muted .dim .strong .hint .mono .num .path .digest .code .pre .kbd
-     .trunc .break .select-all .sr-only .glyph .link .count
+     .trunc .break .select-all .sr-only .skip-link .glyph .link .count
    CONTROLS
      .btn  .btn-primary .btn-ghost .btn-danger  .btn-sm .btn-icon .btn-block  .btn-group
      .field .field-label .field-hint .field-error .input .input-sm .input-mono .textarea .select
@@ -34,7 +40,7 @@
      .pill  .pill-ok .pill-info .pill-warn .pill-danger .pill-stale .pill-muted
      .badge .badge-verified .badge-untrusted .badge-inert .badge-ok .badge-warn .badge-danger
            .badge-stale .badge-add .badge-del
-     .chip .chip-source .chip-instruction .chip-evidence .chip-omitted .chip-remove
+     .chip .chip-kind .chip-source .chip-instruction .chip-evidence .chip-omitted .chip-remove
      .meter .meter-lg .meter-fill .meter-label  (.meter.is-warn, .meter.is-over)
      .conn .conn-dot  (.is-live .is-connecting .is-retrying .is-offline)
      .refusal
@@ -64,7 +70,7 @@
    ── MODULE CONTRACT (what the view modules may import) ────────────────────────────────────
    ./dom.js
      type Child = Node | string | number | false | null | undefined | readonly Child[]
-     interface Attrs { class id title role type name value placeholder href download rows
+     interface Attrs { class id title role type name htmlFor value placeholder href download rows
        maxLength autocomplete spellcheck disabled hidden checked readOnly tabIndex
        aria?:Record<string,string> data?:Record<string,string> style?:Record<string,string>
        onClick onInput onChange onKeyDown onPaste onFocus onBlur }
@@ -73,7 +79,7 @@
      mount(host: Element, ...children): void     add(parent: Node, ...children): void
      qs<T extends Element = HTMLElement>(selector, root?): T
      untrusted(value, extra?): HTMLElement       verified(value, extra?): HTMLElement
-     copyText(value): Promise<boolean>           openModal(build: (close)=>Child): void
+     copyText(value): Promise<boolean>           openModal(build: (close)=>Child, afterClose?): void
      closeModal(): void
      tokens(n): string  bytes(n): string  ago(at: string|number, now?): string
      clock(at: string|number): string
@@ -112,8 +118,8 @@
     ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "Liberation Mono",
     monospace;
 
-  --t-xs: 10.5px;
-  --t-sm: 11.5px;
+  --t-xs: 11px;
+  --t-sm: 12px;
   --t-md: 13px;
   --t-lg: 15px;
   --t-xl: 18px;
@@ -147,7 +153,7 @@
   --line-2: #333d4c;
   --ink: #e4e9f1;
   --ink-2: #a7b2c2;
-  --ink-3: #737f8f;
+  --ink-3: #8490a1;
 
   /* One accent hue, spent only on the primary action, the active tab, and focus. */
   --accent: #6c9ef8;
@@ -185,7 +191,7 @@
     --line-2: #c4cede;
     --ink: #1a2029;
     --ink-2: #4a5566;
-    --ink-3: #6e7a8a;
+    --ink-3: #596575;
 
     --accent: #2f6fdc;
     --accent-2: #1f57bb;
@@ -232,6 +238,23 @@ body {
   font-size: var(--t-md);
   line-height: var(--lh);
   -webkit-font-smoothing: antialiased;
+}
+
+.skip-link {
+  position: fixed;
+  z-index: 100;
+  top: var(--s3);
+  left: var(--s3);
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r2);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+  transform: translateY(-160%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
 }
 
 [hidden] {
@@ -489,6 +512,228 @@ body {
 /* The disclosure gate has to show byte counts, paths and warnings together. */
 .modal:has(.gate) {
   width: min(880px, calc(100vw - 32px));
+}
+
+.modal:has(.source-browser) {
+  width: min(1180px, calc(100vw - 32px));
+  height: min(820px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+
+/* ── source browser ────────────────────────────────────────────────────────────────────── */
+.source-browser {
+  height: 100%;
+  min-height: 0;
+}
+
+.source-browser-title {
+  flex: 0 0 auto;
+}
+
+.source-browser-grid {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r2);
+  background: var(--bg-deep);
+}
+
+.source-browser-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--s3);
+  border-right: 1px solid var(--line);
+}
+
+.source-tree-pane {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.source-tree,
+.source-tree-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.source-tree-group {
+  padding-left: 16px;
+}
+
+.source-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 32px;
+  padding: 3px var(--s2);
+  border: 0;
+  border-radius: var(--r1);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.source-tree-row:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.source-tree-row:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.source-tree-row.is-active {
+  background: var(--accent-soft);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.source-tree-chevron,
+.source-tree-filemark {
+  flex: 0 0 12px;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+.source-tree-name {
+  flex: 1 1 auto;
+}
+
+.source-tree-limit {
+  padding: var(--s3);
+}
+
+.source-browser-state,
+.source-browser-placeholder {
+  display: grid;
+  min-height: 180px;
+  place-content: center;
+  padding: var(--s5);
+  text-align: center;
+}
+
+.source-viewer-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.source-viewer-head {
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.source-code {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-deep);
+  counter-reset: source-line;
+}
+
+.source-line {
+  display: grid;
+  grid-template-columns: 54px minmax(max-content, 1fr);
+  min-height: 25px;
+  border-left: 3px solid transparent;
+  font-family: var(--font-mono);
+  font-size: var(--t-sm);
+  line-height: 1.6;
+}
+
+.source-line:hover {
+  background: var(--surface-2);
+}
+
+.source-line.is-saved {
+  border-left-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.source-line.is-draft {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.source-line.is-saved.is-draft {
+  background:
+    linear-gradient(var(--accent-soft), var(--accent-soft)),
+    linear-gradient(var(--ok-soft), var(--ok-soft));
+}
+
+.source-line-number {
+  min-width: 0;
+  padding: 2px var(--s3);
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  cursor: pointer;
+}
+
+.source-line-number:hover,
+.source-line-number:focus-visible {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.source-line-code {
+  display: block;
+  padding: 2px var(--s4);
+  color: var(--ink);
+  white-space: pre;
+}
+
+.source-eof {
+  position: sticky;
+  left: 0;
+  padding: var(--s3) calc(54px + var(--s4));
+  border-top: 1px dashed var(--line-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+}
+
+.source-preview-note {
+  position: sticky;
+  left: 0;
+  padding: var(--s3) calc(54px + var(--s4));
+  border-top: 1px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink-2);
+  font-size: var(--t-sm);
 }
 
 /* ── flow and text ─────────────────────────────────────────────────────────────────────── */
@@ -1060,7 +1305,16 @@ button.chip:hover {
   padding-left: 11px;
 }
 
-/* The kind of a packed item decides what it can authorize, so it is carried by colour. */
+.chip-kind {
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Colour reinforces the visible kind label; it is never the only authorization cue. */
 .chip-source {
   box-shadow: inset 3px 0 0 var(--accent);
 }
@@ -1079,6 +1333,10 @@ button.chip:hover {
 }
 
 .chip-remove {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
   border: 0;
   background: none;
   padding: 0;
@@ -1975,6 +2233,46 @@ button.chip:hover {
 
   .timeline {
     max-width: none;
+  }
+}
+
+@media (width <= 700px) {
+  .modal:has(.source-browser) {
+    width: calc(100vw - 16px);
+    height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: var(--s3);
+  }
+
+  .source-browser-grid {
+    grid-template-columns: minmax(150px, 38%) minmax(0, 1fr);
+  }
+
+  .source-browser-files {
+    padding: var(--s2);
+  }
+
+  .source-viewer-head {
+    padding: var(--s2);
+  }
+}
+
+@media (width <= 520px) {
+  .source-browser-grid {
+    grid-template-rows: minmax(170px, 34%) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .source-browser-files {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+@media (pointer: coarse) {
+  .source-tree-row,
+  .source-line-number {
+    min-height: 44px;
   }
 }
 

@@ -435,7 +435,10 @@ function renderPanels(): void {
     const active = ui.panel === panel;
     tab.classList.toggle("is-active", active);
     tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
     tab.dataset.count = counts[panel];
+    const label = panel[0]!.toUpperCase() + panel.slice(1);
+    tab.setAttribute("aria-label", counts[panel] ? `${label}, ${counts[panel]}` : label);
     qs<HTMLElement>(`#panel-${panel}`).hidden = !active;
   }
 }
@@ -491,7 +494,23 @@ function wireTabs(): void {
     const panel = tab.dataset.panel as Panel | undefined;
     if (!panel || !PANELS.includes(panel))
       throw new Error(`The inspector declares an unknown panel: ${String(panel)}`);
-    tab.addEventListener("click", () => setPanel(panel));
+    const activate = (next: Panel): void => {
+      setPanel(next);
+      qs<HTMLButtonElement>(`.tab[data-panel="${next}"]`).focus();
+    };
+    tab.addEventListener("click", () => activate(panel));
+    tab.addEventListener("keydown", (event) => {
+      const index = PANELS.indexOf(panel);
+      let next: Panel | undefined;
+      if (event.key === "ArrowRight") next = PANELS[(index + 1) % PANELS.length];
+      else if (event.key === "ArrowLeft")
+        next = PANELS[(index - 1 + PANELS.length) % PANELS.length];
+      else if (event.key === "Home") next = PANELS[0];
+      else if (event.key === "End") next = PANELS.at(-1);
+      if (!next) return;
+      event.preventDefault();
+      activate(next);
+    });
   }
 }
 

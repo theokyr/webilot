@@ -18,20 +18,68 @@ export function normalizeRepositoryPath(input: string): string {
     throw new Error(`Ambiguous repository path: ${input}`);
   return parts.join("/");
 }
+
+/**
+ * Search scopes are converted to an explicit Git `glob` pathspec by the repository adapter.
+ * Keep the accepted grammar deliberately smaller than Git's pathspec language so a model cannot
+ * smuggle in exclusion or other magic that broadens the scope shown to the operator.
+ */
+export function normalizeSearchScope(input: string): string {
+  const scope = input.replaceAll("\\", "/");
+  const unsupported = [...scope].some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127 || "[]{}".includes(character);
+  });
+  if (
+    !scope ||
+    isAbsolute(input) ||
+    /^[A-Za-z]:/.test(scope) ||
+    scope.startsWith("/") ||
+    scope.includes("\0") ||
+    scope.includes(":") ||
+    unsupported
+  )
+    throw new Error(`Unsafe search scope: ${input}`);
+  const parts = scope.split("/");
+  if (
+    parts.some(
+      (part) => !part || part === "." || part === ".." || (part.includes("**") && part !== "**"),
+    )
+  )
+    throw new Error(`Ambiguous search scope: ${input}`);
+  return parts.join("/");
+}
+
+/**
+ * Normalizes and validates a structured source coordinate before it becomes durable state.
+ * Adapters may accept richer input forms, but the engine stores only this canonical shape.
+ */
+export function normalizeSelection(selection: SourceSelection): SourceSelection {
+  const path = normalizeRepositoryPath(selection.path);
+  if (selection.start === undefined) {
+    if (selection.end !== undefined) throw new Error("A range end requires a range start");
+    return { path };
+  }
+  if (!Number.isSafeInteger(selection.start) || selection.start < 1)
+    throw new Error("Line numbers start at 1");
+  const end = selection.end === undefined ? selection.start : selection.end;
+  if (end !== null && (!Number.isSafeInteger(end) || end < selection.start))
+    throw new Error("Range end precedes start");
+  return { path, start: selection.start, end };
+}
+
 export function parseSelection(spec: string): SourceSelection {
   const range = /^(.+):(\d+)(-(\d*)?)?$/.exec(spec);
-  if (!range) return { path: normalizeRepositoryPath(spec) };
-  const path = normalizeRepositoryPath(range[1]!);
+  if (!range) return normalizeSelection({ path: spec });
+  const path = range[1]!;
   const rawStart = range[2];
   const hasHyphen = range[3] !== undefined;
   const rawEnd = range[4];
   const start = Number(rawStart);
-  if (start < 1) throw new Error("Line numbers start at 1");
-  if (!hasHyphen) return { path, start, end: start };
-  if (rawEnd === "" || rawEnd === undefined) return { path, start, end: null };
+  if (!hasHyphen) return normalizeSelection({ path, start, end: start });
+  if (rawEnd === "" || rawEnd === undefined) return normalizeSelection({ path, start, end: null });
   const end = Number(rawEnd);
-  if (end < start) throw new Error("Range end precedes start");
-  return { path, start, end };
+  return normalizeSelection({ path, start, end });
 }
 export function selectionLabel(s: SourceSelection): string {
   if (s.start === undefined) return s.path;
@@ -42,6 +90,7 @@ export function selectionLabel(s: SourceSelection): string {
       : `${s.path}:${s.start}-${s.end}`;
 }
 export function sourceContent(selection: SourceSelection, text: string): string {
+  selection = normalizeSelection(selection);
   const finalNewline = text.endsWith("\n");
   const lines = text.split("\n");
   if (finalNewline) lines.pop();

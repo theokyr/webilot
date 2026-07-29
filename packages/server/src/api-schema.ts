@@ -19,6 +19,16 @@ export const setTemplate = strict({
   template: z.enum(["implement", "investigate", "repair-patch", "review", "compact"]),
 });
 export const addContext = strict({ ...rev, spec });
+export const addStructuredContext = z.discriminatedUnion("mode", [
+  strict({ ...rev, mode: z.literal("whole"), path: spec }),
+  strict({
+    ...rev,
+    mode: z.literal("range"),
+    path: spec,
+    start: z.number().int().min(1),
+    end: z.number().int().min(1).nullable(),
+  }),
+]);
 export const removeContext = strict({ ...rev, value: spec });
 export const addSkill = strict({ ...rev, name: label });
 export const removeSkill = strict({ ...rev, name: label });

@@ -1,4 +1,9 @@
-import { estimateTokens, normalizeRepositoryPath, selectionLabel } from "./context.js";
+import {
+  estimateTokens,
+  normalizeRepositoryPath,
+  normalizeSearchScope,
+  selectionLabel,
+} from "./context.js";
 import { inspectArgv } from "./command-policy.js";
 import type {
   AskEntry,
@@ -47,16 +52,31 @@ export function resolveContextAsks(
     // A model-supplied identifier is ignored; position in the accepted envelope is the identity.
     const ask = normalizeAsk(raw);
     const base = { id: askId(turnId, actionIndex, askIndex), turnId, reason: ask.reason };
-    if (ask.ask === "search")
+    if (ask.ask === "search") {
+      let scope: string | undefined;
+      try {
+        scope = ask.scope === undefined ? undefined : normalizeSearchScope(ask.scope);
+      } catch {
+        return {
+          entry: {
+            ...base,
+            kind: "search",
+            display: `search ${JSON.stringify(ask.query)} with unsafe scope`,
+            status: "refused",
+            refusal: "unsafe_path",
+          },
+        };
+      }
       return {
         entry: {
           ...base,
           kind: "search",
-          display: `search ${JSON.stringify(ask.query)}${ask.scope ? ` in ${ask.scope}` : ""}`,
+          display: `search ${JSON.stringify(ask.query)}${scope ? ` in ${scope}` : ""}`,
           status: "pending",
         },
-        query: { query: ask.query, ...(ask.scope === undefined ? {} : { scope: ask.scope }) },
+        query: { query: ask.query, ...(scope === undefined ? {} : { scope }) },
       };
+    }
     const refuse = (refusal: Refusal, display: string): AskResolution => ({
       entry: { ...base, kind: "file", display, status: "refused", refusal },
     });

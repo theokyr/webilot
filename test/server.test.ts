@@ -120,3 +120,60 @@ test("a session lock is taken only on demand and released by shutdown", async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("structured context coordinates preserve multiple regions for one file", async () => {
+  const root = await repository();
+  const server = await createServer({ repository: root, port: 0, token: TOKEN });
+  const base = `http://127.0.0.1:${server.port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    origin: base,
+    "content-type": "application/json",
+  };
+  const send = (path: string, value: unknown): Promise<Response> =>
+    fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(value) });
+  try {
+    const created = (await (await send("/api/sessions", { rev: 0 })).json()) as {
+      rev: number;
+    };
+    const first = (await (
+      await send("/api/context/selection", {
+        rev: created.rev,
+        mode: "range",
+        path: "a.txt",
+        start: 1,
+        end: 1,
+      })
+    ).json()) as { rev: number };
+    const secondResponse = await send("/api/context/selection", {
+      rev: first.rev,
+      mode: "range",
+      path: "a.txt",
+      start: 1,
+      end: null,
+    });
+    assert.equal(secondResponse.status, 200);
+    const second = (await secondResponse.json()) as {
+      rev: number;
+      snapshot: { selections: Array<{ path: string; start: number; end: number | null }> };
+    };
+    assert.deepEqual(second.snapshot.selections, [
+      { index: 1, label: "a.txt:1", path: "a.txt", start: 1, end: 1 },
+      { index: 2, label: "a.txt:1-", path: "a.txt", start: 1, end: null },
+    ]);
+    assert.equal(
+      (
+        await send("/api/context/selection", {
+          rev: second.rev,
+          mode: "whole",
+          path: "a.txt",
+          unknown: true,
+        })
+      ).status,
+      400,
+    );
+  } finally {
+    await server.close("the test finished");
+    await rm(root, { recursive: true, force: true });
+  }
+});

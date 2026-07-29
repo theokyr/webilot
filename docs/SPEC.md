@@ -194,7 +194,7 @@ Ask identifiers are assigned by the harness from the accepted envelope's own ord
 
 Asks MUST be resolved locally at receipt, before the operator is offered a decision. Resolution MUST produce a locally derived display string and a typed refusal for anything unresolvable, and the operator MUST be shown a locally computed token estimate for a `file` ask before granting it. An unresolvable ask MUST become a typed refusal; the harness MUST NOT guess a path. A display string is a rendering and MUST NOT be re-parsed back into a path; a grant MUST re-derive its selection from the persisted response.
 
-A glob MUST NOT appear as a `file` ask path and MUST NOT expand into selections. A glob MAY appear as a `search` scope, because a search returns coordinates rather than content.
+A glob MUST NOT appear as a `file` ask path and MUST NOT expand into selections. A conservative repository-relative glob using `*`, `**`, or `?` MAY appear as a `search` scope, because a search returns coordinates rather than content. Search scopes MUST reject absolute paths, traversal, Git pathspec magic, and ambiguous `**` placement before reaching Git.
 
 Search MUST be fixed-string, never regular-expression: a model-supplied pattern is an unreviewable disclosure filter and an unbounded-backtracking hazard. Results MUST be path, line, and a byte-capped excerpt.
 
@@ -252,9 +252,17 @@ Line numbers are one-based and ranges are inclusive. Start MUST be positive; a c
 
 Final-newline presence MUST be preserved for any context reaching EOF. This is necessary because Git patch matching distinguishes files ending with and without a newline.
 
+Interactive source previews MUST be bounded independently from selected source packing so a large file cannot force an unbounded browser response or DOM. The reference Web UI refuses previews larger than 1 MiB and renders at most the first 2,000 numbered lines, while retaining the exact coordinates of every displayed line.
+
 ### 8.3 Selection Lifecycle
 
-Selections are durable and ordered. Operators MAY remove one by its displayed index or exact path. Repeated selection of an identical item SHOULD be rejected or deduplicated deterministically. Changes MUST invalidate prior included/omitted projections.
+Selections are durable and ordered. Several selections MAY name disjoint or overlapping regions of the same file; each remains a separate whole context item, while that file contributes only one entry to `allowedPaths`. Operators MAY remove one by its displayed index or exact path. Repeated selection of an identical item SHOULD be rejected or deduplicated deterministically. Changes MUST invalidate prior included/omitted projections.
+
+### 8.4 Repository Inventory
+
+The repository browser and fixed-string search MUST honor the repository's standard Git ignore sources, including nested `.gitignore` files, `.git/info/exclude`, and the configured global excludes. A tracked path that matches those rules is not indexable by default. Directory components named `node_modules`, `bin`, or `obj`, compared case-insensitively, MUST never be indexed or searched even when tracked or not ignored. Similar names such as `binary`, `object`, or `node_modules-old` remain ordinary paths.
+
+Inventory filtering is discoverability policy, not path authorization. An operator MAY still explicitly select a safe ignored or generated file by exact repository-relative path. Such a selection goes through the normal canonical-path and source-content checks and authorizes only that exact selected path.
 
 ## 9. Repository Skills
 
@@ -477,6 +485,8 @@ Focused behavioral tests SHOULD cover at least:
 - raw-before-parse persistence and retry behavior;
 - whole-item budgeting and omitted-item reporting;
 - path normalization, traversal, symlink boundaries, line ranges, and final-newline metadata;
+- multiple durable regions for one file with one deduplicated authorized path;
+- nested Git ignores, tracked ignored files, and mandatory generated-directory exclusions;
 - skill discovery, case handling, reload, budgeting, copying, and non-authorization;
 - combined patch actions, file counting, and Git check/application behavior;
 - response-token and patch-byte ceilings, complete diff review, and apply-time fingerprint mismatch;

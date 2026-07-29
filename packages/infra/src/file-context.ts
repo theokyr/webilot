@@ -1,4 +1,4 @@
-import { readFile, readdir, realpath, stat } from "node:fs/promises";
+import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   estimateTokens,
@@ -8,6 +8,8 @@ import {
   type ContextPort,
 } from "@webilot/core";
 import type { ContextItem, SourceSelection } from "@webilot/domain";
+
+export const MAX_SOURCE_PREVIEW_BYTES = 1024 * 1024;
 
 async function safeFile(root: string, input: string): Promise<string> {
   const path = normalizeRepositoryPath(input);
@@ -25,7 +27,28 @@ async function sourceItem(
   selection: SourceSelection,
   index: number,
 ): Promise<ContextItem> {
-  const bytes = await readFile(await safeFile(root, selection.path));
+  return sourceItemWithLimit(root, selection, index);
+}
+
+async function previewItem(
+  root: string,
+  selection: SourceSelection,
+  index: number,
+): Promise<ContextItem> {
+  return sourceItemWithLimit(root, selection, index, MAX_SOURCE_PREVIEW_BYTES);
+}
+
+async function sourceItemWithLimit(
+  root: string,
+  selection: SourceSelection,
+  index: number,
+  maxBytes?: number,
+): Promise<ContextItem> {
+  const actual = await safeFile(root, selection.path);
+  const bytes =
+    maxBytes === undefined
+      ? await readFile(actual)
+      : await readBounded(actual, maxBytes, selection);
   const text = bytes.toString("utf8");
   if (!Buffer.from(text, "utf8").equals(bytes))
     throw new Error(`Source is not valid UTF-8: ${selection.path}`);
@@ -38,6 +61,30 @@ async function sourceItem(
     priority: 90,
     estimatedTokens: estimateTokens(content),
   };
+}
+
+async function readBounded(
+  actual: string,
+  maxBytes: number,
+  selection: SourceSelection,
+): Promise<Buffer> {
+  const handle = await open(actual, "r");
+  try {
+    const bytes = Buffer.allocUnsafe(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const result = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (result.bytesRead === 0) break;
+      offset += result.bytesRead;
+    }
+    if (offset > maxBytes)
+      throw new Error(
+        `Source preview exceeds the ${maxBytes / 1024 / 1024} MiB limit: ${selection.path}`,
+      );
+    return bytes.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
 }
 
 function roots(root: string, extraRoots: string[]): string[] {
@@ -101,4 +148,9 @@ async function skillItem(
   };
 }
 
-export const fileContext: ContextPort = { sourceItem, discoverSkills, skillItem };
+export const fileContext: ContextPort = {
+  sourceItem,
+  previewItem,
+  discoverSkills,
+  skillItem,
+};

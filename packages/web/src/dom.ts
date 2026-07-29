@@ -19,6 +19,7 @@ export interface Attrs {
   role?: string;
   type?: string;
   name?: string;
+  htmlFor?: string;
   value?: string;
   placeholder?: string;
   href?: string;
@@ -160,7 +161,10 @@ export async function copyText(value: string): Promise<boolean> {
 let closer: (() => void) | null = null;
 
 /** One modal at a time, focus trapped, Escape and backdrop close, focus restored on close. */
-export function openModal(build: (close: () => void) => Child): void {
+export function openModal(
+  build: (close: () => void) => Child,
+  afterClose = (): void => undefined,
+): void {
   closeModal();
   const host = qs<HTMLElement>("#modal");
   const previous = document.activeElement as HTMLElement | null;
@@ -171,7 +175,14 @@ export function openModal(build: (close: () => void) => Child): void {
     document.removeEventListener("keydown", onKey, true);
     host.replaceChildren();
     host.hidden = true;
-    previous?.focus();
+    const replacement =
+      previous?.isConnected === true
+        ? previous
+        : previous?.id
+          ? document.getElementById(previous.id)
+          : null;
+    replacement?.focus();
+    afterClose();
   };
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape") return close();
@@ -187,6 +198,13 @@ export function openModal(build: (close: () => void) => Child): void {
     event.preventDefault();
   };
   push(box, [build(close)]);
+  const heading = box.querySelector<HTMLElement>("h1, h2, h3");
+  if (heading) {
+    heading.id ||= `dialog-title-${Math.random().toString(36).slice(2)}`;
+    box.setAttribute("aria-labelledby", heading.id);
+  } else {
+    box.setAttribute("aria-label", "Dialog");
+  }
   mount(host, el("div", { class: "backdrop", onClick: close }), box);
   host.hidden = false;
   closer = close;

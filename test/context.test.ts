@@ -3,13 +3,41 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseSelection } from "../packages/core/src/context.js";
+import { resolveContextAsks } from "../packages/core/src/ask-policy.js";
+import { normalizeSearchScope, parseSelection } from "../packages/core/src/context.js";
 import { packContext } from "../packages/core/src/budget.js";
-import { fileContext } from "../packages/infra/src/file-context.js";
+import type { RequestContextAction } from "../packages/domain/src/protocol.js";
+import { fileContext, MAX_SOURCE_PREVIEW_BYTES } from "../packages/infra/src/file-context.js";
 test("selection parsing preserves open ranges", () => {
   assert.deepEqual(parseSelection("src/a.ts:3-"), { path: "src/a.ts", start: 3, end: null });
   assert.throws(() => parseSelection("../x"));
   assert.throws(() => parseSelection("x:4-2"));
+});
+test("search scopes use a conservative repository-relative glob grammar", () => {
+  assert.equal(normalizeSearchScope("src\\**\\*.ts"), "src/**/*.ts");
+  assert.throws(() => normalizeSearchScope(":(exclude)src/**"), /Unsafe search scope/);
+  assert.throws(() => normalizeSearchScope("../src/**"), /Ambiguous search scope/);
+  assert.throws(() => normalizeSearchScope("src/ab**cd"), /Ambiguous search scope/);
+  const action: RequestContextAction = {
+    type: "request_context",
+    requests: [
+      {
+        ask: "search",
+        query: "needle",
+        scope: ":(exclude)src/**",
+        reason: "find it",
+      },
+    ],
+  };
+  assert.deepEqual(resolveContextAsks("0001", 0, action, [])[0]?.entry, {
+    id: "0001.0.0",
+    turnId: "0001",
+    kind: "search",
+    display: 'search "needle" with unsafe scope',
+    reason: "find it",
+    status: "refused",
+    refusal: "unsafe_path",
+  });
 });
 test("source context preserves EOF newline metadata and blocks escaping symlinks", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
@@ -20,6 +48,18 @@ test("source context preserves EOF newline metadata and blocks escaping symlinks
     assert.match(item.content, /two\n\[\[webilot:eof final-newline-present\]\]$/);
     await symlink("/etc/hosts", join(root, "src", "escape"));
     await assert.rejects(fileContext.sourceItem(root, { path: "src/escape" }, 2), /escapes/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("interactive source previews are byte-bounded", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  try {
+    await writeFile(join(root, "large.txt"), Buffer.alloc(MAX_SOURCE_PREVIEW_BYTES + 1, 97));
+    await assert.rejects(
+      fileContext.previewItem(root, { path: "large.txt" }, 1),
+      /Source preview exceeds/,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

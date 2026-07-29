@@ -400,7 +400,7 @@ export class Api {
       selection.start = start;
       selection.end = end;
     }
-    const item = await this.engine.context.sourceItem(this.engine.root, selection, 1);
+    const item = await this.engine.context.previewItem(this.engine.root, selection, 1);
     return {
       label: item.label,
       content: item.content,
@@ -412,6 +412,9 @@ export class Api {
     return Api.result(
       await this.inSession(rev, () => this.engine.addSelection(parseSelection(spec))),
     );
+  }
+  async addStructuredContext(rev: number, selection: SourceSelection): Promise<MutationResult> {
+    return Api.result(await this.inSession(rev, () => this.engine.addSelection(selection)));
   }
   async removeContext(rev: number, value: string): Promise<MutationResult> {
     return Api.result(await this.inSession(rev, () => this.engine.removeSelection(value)));
@@ -664,6 +667,12 @@ export function routes(api: Api): Route[] {
     post("/api/context", async (c) => {
       const b = parse(body.addContext, c.body);
       return json(200, await api.addContext(b.rev, b.spec));
+    }),
+    post("/api/context/selection", async (c) => {
+      const b = parse(body.addStructuredContext, c.body);
+      const selection: SourceSelection =
+        b.mode === "whole" ? { path: b.path } : { path: b.path, start: b.start, end: b.end };
+      return json(200, await api.addStructuredContext(b.rev, selection));
     }),
     post("/api/context/remove", async (c) => {
       const b = parse(body.removeContext, c.body);
