@@ -1,0 +1,180 @@
+# Webilot Protocol 1
+
+Requests use one raw JSON object. Responses use one JSON object inside an exact Markdown `json` code block so a web renderer cannot interpret unified-diff content as Markdown. No prose or additional blocks are allowed, and unframed JSON is rejected.
+
+The action set is additive within `webilot/1`; a newer harness accepts strictly more and produces requests a prior harness still validates.
+
+## Request
+
+Webilot generates the request. `requestDigest` is SHA-256 over the request fields before the digest is attached. `sessionId` is the durable machine identity; an optional human-readable session name is local metadata and is never sent in a `webilot/1` envelope.
+
+Context labels contain a repository-relative filename and, for excerpts, the selected line range. An open-ended label such as `README.md:121-` means line 121 through the current EOF. Context reaching EOF ends with `[[webilot:eof final-newline-present]]` or `[[webilot:eof final-newline-absent]]`; this metadata describes the source and is not file content.
+
+Context items carry one of three kinds. `source` items are the operator's selected repository excerpts and are the only items that contribute to `constraints.allowedPaths`. `instruction` items carry behavior. `evidence` items carry locally derived material about the session itself. Neither instruction nor evidence can authorize a path.
+
+Generated items use reserved labels:
+
+| Label | Kind | Priority | Content |
+| --- | --- | --- | --- |
+| `skill:<name>` | instruction | 100 | a selected repository skill, reloaded at build time |
+| `continuation:<turnId>` | instruction | 100 | the verbatim continuation of an accepted `partial` response |
+| `policy:commands` | instruction | 100 | the argument-vector prefixes an operator may be offered |
+| `handoff:<sessionId8>@<turnId>` | evidence | 95 | locally derived memory of this session for a new chat |
+| `history:<turnId>` | evidence | 90 | one prior turn reduced to status, patched paths, and quoted summary |
+| `asks:<turnId>` | evidence | 80 | requests already refused in this session |
+| `command:<askId>` | evidence | 80 | captured output of a command the operator ran |
+
+Skill and handoff files are not patch-authorized unless separately selected as source context.
+
+```json
+{
+  "protocol": "webilot/1",
+  "kind": "request",
+  "sessionId": "d1ed...",
+  "turnId": "0001",
+  "requestDigest": "64 lowercase hexadecimal characters",
+  "template": "Implement the smallest complete behavior...",
+  "task": "Make approval select and reveal the next item.",
+  "acceptanceCriteria": [
+    "The next unapproved item becomes active."
+  ],
+  "repository": {
+    "rootName": "project",
+    "branch": "main",
+    "dirty": true
+  },
+  "constraints": {
+    "maxFiles": 3,
+    "maxOutputTokens": 2000,
+    "allowedPaths": [
+      "src/review.ts",
+      "src/review.test.ts"
+    ],
+    "forbiddenActions": [
+      "execute_commands",
+      "emit_partial_patch"
+    ]
+  },
+  "context": [
+    {
+      "id": "skill-1",
+      "kind": "instruction",
+      "label": "skill:testing",
+      "content": "# Testing\n\nRun the narrowest relevant test first.\n",
+      "priority": 100,
+      "estimatedTokens": 18
+    }
+  ]
+}
+```
+
+Skills use the existing context-item schema and do not version or extend the envelope. Skill IDs are request-local packing identifiers, token counts are approximate, and a complete item may be omitted when it does not fit. Only source context selected for patching appears in `constraints.allowedPaths`, and each entry is the selection's own normalized path rather than a value parsed back out of its display label.
+
+`constraints.forbiddenActions` states `execute_commands` while no local execution allowlist is configured and `execute_commands_locally` once one is, because in that configuration the model still executes nothing itself but a command it asks for may be run by the operator. A field that overstates the restriction would be worse than an absent one.
+
+## Response
+
+The model returns the identity fields exactly and includes every required top-level field: `protocol`, `kind`, `sessionId`, `turnId`, `requestDigest`, `status`, `summary`, `actions`, and `continuation`. Unknown fields are invalid.
+
+Patch actions contain exactly `type`, `summary`, and `unifiedDiff`; paths are derived from the diff. JSON serialization represents actual diff line breaks as `\n` escapes. It must not double-escape them into literal backslash characters. Every hunk header contains ranges such as `@@ -1,3 +1,4 @@`, and its declared line counts must match the hunk body. Each action's diff must end with a final newline, including when a response carries several of them.
+
+The complete response is wrapped in a single code block whose opening line is exactly three backticks followed by `json`, and whose closing line is exactly three backticks:
+
+````text
+```json
+{
+  "protocol": "webilot/1",
+  "kind": "response",
+  "sessionId": "d1ed...",
+  "turnId": "0001",
+  "requestDigest": "64 lowercase hexadecimal characters copied from the request",
+  "status": "complete",
+  "summary": "Advance to the next unapproved item after approval.",
+  "actions": [
+    {
+      "type": "patch",
+      "summary": "Select and scroll to the next pending item.",
+      "unifiedDiff": "diff --git a/src/review.ts b/src/review.ts\n--- a/src/review.ts\n+++ b/src/review.ts\n@@ -1,3 +1,4 @@\n context\n-old\n+new\n context\n"
+    },
+    {
+      "type": "suggest_command",
+      "command": "npm test -- review.test.ts",
+      "purpose": "Validate approval navigation."
+    }
+  ],
+  "continuation": null
+}
+```
+````
+
+Allowed action types are:
+
+- `patch`: one complete standard unified diff;
+- `request_context`: up to five typed asks (`file` or `search`) with reasons;
+- `request_command`: an argument vector the operator may run for its output; never self-executing;
+- `compaction`: a durable session digest with the turns it claims to cover;
+- `suggest_command`: an inert validation suggestion;
+- `note`: a concise finding or explanation.
+
+`needs_context` status requires a `request_context` or a `request_command` action. `partial` requires a continuation string and may contain only complete actions. Partial JSON and partial patches are invalid.
+
+Receiving an envelope does not complete or advance a turn. A patch response is accepted only after all patch actions are combined in action order and the resulting Git input passes request path and file-count policy plus `git apply --check --whitespace=error-all`. A rejected candidate leaves every open turn unchanged, so a corrected response repeats the same identity fields. `/check` repeats validation for an already accepted active patch; it is not the first malformed-patch gate.
+
+A response may answer any turn the harness still lists as open, not only the newest. The harness names the open turns in its rejection diagnostic when nothing matches. Answering an older turn is accepted, reported as a stale resolution, and judged against that turn's own constraints.
+
+### Context Asks
+
+```json
+{ "type": "request_context", "requests": [
+  { "ask": "file", "path": "src/review.ts", "start": 40, "end": 120, "reason": "approval handler body" },
+  { "ask": "search", "query": "resolveApproval", "scope": "src/**", "reason": "locate the definition" }
+]}
+```
+
+A `file` ask names one repository-relative path and an optional inclusive line range; `end` may be `null` for a range through the current end of file. A glob is not a path and is refused. A `search` ask is a fixed string, never a regular expression, with an optional scope glob; it returns path, line, and a capped excerpt rather than file content. Ask identifiers come from the position of the ask in the accepted envelope; a model-supplied identifier is ignored. Granting a `file` ask adds an ordinary source selection, which is what authorizes its path on the next turn. Refusals are carried back in the `asks:<turnId>` evidence item so the same request is not repeated.
+
+### Command Asks
+
+```json
+{ "type": "request_command", "argv": ["npm", "test", "--", "review.test.ts"],
+  "purpose": "Confirm the approval navigation assertion currently fails.", "expect": "both" }
+```
+
+`argv` is an argument vector, never a shell string, and Webilot never tokenizes a string into one. The action carries no execution authority: by default the operator copies the vector, runs it themselves if they choose, and pastes the output back as a `command:<askId>` evidence item. Where local execution is enabled, the program must be a bare name resolved from a constructed environment, the vector must match an operator-configured prefix held outside the repository, and every invocation needs a fresh approval that is never stored.
+
+### Compaction
+
+```json
+{ "type": "compaction",
+  "digest": "The session is refactoring approval navigation. Decided: keep the reducer pure...",
+  "coveredTurns": ["0004", "0005", "0006"] }
+```
+
+A compaction is requested by the `compact` template, whose request carries `history:<turnId>` items and an empty `allowedPaths`. `coveredTurns` is checked against the turn history actually packed; a claim naming a turn that was not supplied rejects the response. The digest is stored quoted, attributed to its source turn and content digest, and later carried inside a `handoff:` item. It authorizes nothing.
+
+## Transport Repair
+
+Webilot preserves inbound text verbatim before parsing it. It first removes an exact single code-block frame. This is deterministic framing, not repair: prose, another fence label, nested fences, and multiple blocks are rejected. Whitespace around the frame is not content and is tolerated, so a copied block may end with a newline.
+
+A conservative pre-parser may then remove only known transport-added escapes:
+
+- an unescaped backslash immediately before `[` or `]` outside a JSON string;
+- an unescaped backslash immediately before a backtick inside a JSON string.
+
+A backslash that is itself escaped is left alone: `"\\` followed by a backtick is a valid string containing a backslash and a backtick, which a diff of shell or Markdown source produces routinely.
+
+If repair occurs, Webilot saves the candidate separately and records repair codes and counts in the event log. Repair does not add fields, close JSON, rewrite escapes generally, alter identity fields, or synthesize actions. The candidate is accepted only if every normal protocol check succeeds afterward.
+
+## Token Policy
+
+Response capacity and protocol overhead are reserved before tasks, skills, and source context are packed. Context items are included whole in priority order or omitted whole; Webilot never truncates a skill, source excerpt, or JSON envelope to meet a budget.
+
+## Safety Policy
+
+Patch and command actions are inert. Patches must remain within authorized repository paths, obey the independent file-count limit, parse as unified diffs, and pass Git validation. Commands are suggestions only. Existing worktree changes are neither restored nor stashed.
+
+`request_command` never executes automatically, never from a stored approval, and running one invalidates any pending patch review. Webilot does not sandbox: a command an operator approves runs with the operator's own privileges and can read the whole repository.
+
+Model-authored strings shown to an operator as decision material are byte-capped: 280 characters for an ask `reason` and a command `purpose`, 200 for a `query`, 120 for a `scope`, and 20,000 for a compaction `digest`.
+
+The untyped `{path, reason}` ask is deprecated. It is still accepted and is normalized on receipt so previously persisted artifacts re-parse, and no template teaches it.

@@ -1,0 +1,14 @@
+{
+  "name": "@webilot/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "webilot": "dist/bin.js"
+  },
+  "dependencies": {
+    "@webilot/core": "*",
+    "@webilot/domain": "*",
+    "@webilot/infra": "*",
+    "@webilot/tui": "*"
+  }
+}

@@ -1,0 +1,117 @@
+# Architecture
+
+Webilot is an operator harness for AI products that expose unreliable, manually bridged inference transport: a chat box, but no dependable agent API. It keeps engineering state locally and treats the web chat as an untrusted external service.
+
+## Product Boundary
+
+The harness owns:
+
+- repository context selection;
+- prompt templates and token budgeting;
+- versioned request and response envelopes;
+- clipboard transport;
+- session history, open turns, and recovery;
+- response framing, repair, validation, and turn binding;
+- patch validation, review, and application;
+- resolution of model-initiated context and command asks;
+- session compaction and handoff into a new chat;
+- suggested validation commands and captured results.
+
+The web model owns reasoning and proposing actions. It never directly owns files, Git, commands, or durable session state.
+
+Browser automation is deliberately outside the core. It may become a transport adapter, but clipboard exchange remains the stable baseline when authentication, DOM structure, and response retention are outside Webilot's control.
+
+## Data Flow
+
+```mermaid
+flowchart LR
+    Operator --> Adapter[TUI, CLI, desktop, or web adapter]
+    Adapter --> Engine
+    Engine --> Budgeter
+    Engine --> SessionStore
+    Engine --> Clipboard
+    Clipboard --> WebChat[Web Copilot]
+    WebChat --> Clipboard
+    Clipboard --> Parser
+    Parser --> Policy[Action policy]
+    Policy --> Git
+    Git --> SessionStore
+```
+
+## Ports And Adapters
+
+- `packages/domain`: strict Zod schemas and state types. No I/O.
+- `packages/core`: deterministic context rules, budgets, protocol and patch policy, plus the UI-independent application engine expressed through ports.
+- `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
+- `packages/tui`: interactive terminal adapter; it contains no patch policy.
+- `extensions/visual-studio-code`: editor adapter; it bundles and invokes the application service directly, while editor selection, clipboard, rendering, and explicit operator confirmation remain UI concerns.
+- `packages/cli`: composition and argument parsing for interactive and non-interactive use.
+- `packages/server`: loopback HTTP adapter over the same engine — guarding, routing, snapshots, and a server-sent event stream. It imports no patch policy, transport, budget, or canonicalization module, so no protocol decision can be re-derived there.
+- `packages/web`: the browser client the server serves. It has no dependencies, imports only types from the server's contract module, and renders every model-authored string as text.
+
+Each is a TypeScript workspace package with an explicit public entry point. Dependencies point inward; core never imports infra, CLI, or TUI.
+
+## Session Storage
+
+Each repository gets a `.webilot/sessions/<session-id>/` directory:
+
+```text
+state.json
+events.jsonl
+inbox/2026-07-28T101112.345Z_9f3a1c02.raw.txt
+turns/0001_request.json
+turns/0001_response.raw.txt
+turns/0001_response.repaired.txt
+turns/0001_response.json
+turns/0001_patch.diff
+turns/0001_compaction.json
+turns/0001_command_0.json
+turns/0001_command_0.stdout.txt
+turns/0001_command_0.stderr.txt
+```
+
+`events.jsonl` is append-only. `state.json` is a disposable projection used for fast startup and is replaced atomically. Every inbound candidate is written to `inbox/` under a name derived from its own bytes and the clock, and a receipt event is appended, before anything is decoded or bound — so a candidate that answers no open turn still leaves evidence, and a retry never overwrites an earlier attempt. Once a candidate binds and is accepted, its bytes are also recorded under the resolved turn's artifact name.
+
+An interactive or programmatic invocation creates a session with a new immutable protocol ID. `--session` names that new session; `--resume` explicitly names an existing one. The web adapter creates nothing until the operator asks for it. Interactive `/resume` remains an explicit in-process operator action, and a resume acquires the target lock before releasing the current one so a failed switch cannot leave the process writing to an unlocked session.
+
+Copying creates a new session ID and records the source session in a typed event. It copies task, template, source selections, and skill selections, but not active envelopes, packed-context projections, open turns, the ask ledger, compactions, responses, or turn artifacts. The copied session rebuilds context and starts at turn `0001`; the two sessions then evolve independently. Copying is therefore a fork, not the way to continue work in a new web chat — that is what a handoff is for.
+
+Context selections are durable state. The UI renders repository-relative filenames and line ranges, including open-ended ranges through EOF, and operators may remove a selection by displayed index or exact path. Open-ended selections remain open in state so later request builds include the current end of the file. Context reaching EOF carries explicit final-newline metadata because unified-diff matching distinguishes a terminated final line from an unterminated one. Selection changes invalidate the previous packing projection.
+
+Skills are discovered from `.github/skills/<name>/SKILL.md` and optional explicit roots with the same `<name>/SKILL.md` shape. Names resolve case-insensitively across all roots; duplicates are rejected. The engine reloads each selected file when it builds a request, then packs the complete Markdown as priority-100 context labeled `skill:<name>`. Skills are whole-item context and never enter the request's patch allowlist unless separately selected as source.
+
+## Protocol Boundary
+
+Requests and responses are JSON objects, not conversational prose. Responses are carried in one exact Markdown `json` code block; raw or loosely framed JSON is rejected. Each response repeats `sessionId`, `turnId`, and `requestDigest`. Actions are discriminated unions and unknown fields are rejected.
+
+Inbound text first passes through deterministic frame decoding, then a conservative lexical repairer for measured transport mutations. The original text is always retained. A repaired candidate receives no special trust: it must parse as JSON, match one open turn's identity and digest, satisfy the strict schema, pass that turn's request policy, and pass Git validation. Missing fields, truncated content, altered identifiers, and inferred patches are never repaired.
+
+## Turn Model
+
+A session may hold several open turns at once, because one task is routinely spread across more than one web chat and a chat may answer hours after it was fed. Building a request allocates a turn and adds it to the open set; nothing else ever advances the turn counter. Re-copying an already built request reads the persisted artifact, re-checks its digest, and allocates nothing. Editing the task, criteria, template, selections, or skills invalidates the packing projection and the accepted response, but leaves every open turn answerable. Turns may be labelled with the chat they were pasted into, discarded explicitly, or evicted with a loud `turn_expired` event when the open set exceeds its cap; a consumed identifier is never reused.
+
+Response acceptance is atomic at one open turn's boundary. The engine persists raw input, binds the envelope to exactly one open turn, reloads that turn's own persisted request, and evaluates the output-token ceiling, allowed paths, and file count against it — never against the newest request. Answering an older turn is accepted and reported as a stale resolution rather than silently normalized. Only after every stage succeeds does it persist the parsed response as active and resolve that one turn. Failure leaves every open turn available for another attempt with its own identity.
+
+A model may also ask for context or for a command. Asks are resolved locally at receipt: the harness derives its own display string, refuses anything it cannot resolve with a typed refusal, and never guesses a path. Granting a file ask goes through ordinary source selection, so patch authorization still derives only from what the operator selected. Refusals are carried forward as evidence; grants are not.
+
+Carrying a session into a fresh web chat is a handoff: one generated evidence item, derived from the event log and turn artifacts, optionally quoting the newest model-authored compaction with its source turn and content digest. It shrinks through four whole renderings rather than being cut, contains no diff text, and authorizes nothing.
+
+## Token Policy
+
+The configured context window is divided in this order:
+
+1. Reserve response tokens.
+2. Reserve protocol and template overhead.
+3. Include the task and acceptance criteria.
+4. Include selected skill instructions and explicit operator-selected context in priority order.
+5. Omit whole context items that do not fit.
+
+Webilot never cuts a skill, source excerpt, or JSON envelope to satisfy a budget. Counts are estimates and are displayed before transport.
+
+## Safety Policy
+
+Patch actions are inert until explicitly applied. A patch must parse, remain inside the repository, obey the request's path and file-count policy, and pass Git's check. Application uses `git apply`; there is no fuzzy search-and-replace fallback. Suggested commands are displayed and never automatically executed. Dirty worktrees are supported and are never restored or stashed. Every state transition and process result is recorded.
+
+Local command execution is off unless the operator turns it on, and it is not sandboxed: there is no container, no seccomp profile, and no network namespace. An approved command runs with the operator's own privileges in the repository root and can read the whole repository. The controls are the floor policy — an argument vector rather than a shell string, a bare program name resolved from a constructed environment, no interpreters or network clients, only read-only `git` subcommands — an allowlist held in the user configuration directory rather than in the repository, and a fresh approval for every single invocation that is never stored. Running a command invalidates any pending patch review, because validation commands write files.
+
+The web console is a local HTTP surface and is treated as one: it binds loopback explicitly, checks `Host` so DNS rebinding cannot reach it, requires a per-process bearer token delivered in the URL fragment so it never reaches a log, uses no cookies and implements no CORS, and serves a page under a strict content-security policy that permits no inline script. Its authority is the same `git apply` the terminal has, so none of that is decorative.

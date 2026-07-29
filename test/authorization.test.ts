@@ -1,0 +1,289 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { diff, fixture, frame, reply } from "./helpers.js";
+import type { ProcessResult, RepositoryPort } from "../packages/core/src/ports.js";
+import { gitRepository } from "../packages/infra/src/git-repository.js";
+
+test("authorization uses the selection path, not the parsed display label", async () => {
+  // A colon is legal in a POSIX filename, so "notes:draft.txt" splits into a real
+  // sibling file. Authorization must never be recovered from a display label.
+  const { root, store, engine } = await fixture({
+    "notes:draft.txt": "selected\n",
+    notes: "never selected\n",
+  });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "notes:draft.txt" });
+    const { request } = await engine.buildRequest();
+    assert.deepEqual(request.constraints.allowedPaths, ["notes:draft.txt"]);
+    await assert.rejects(
+      engine.receive(
+        frame(
+          reply(request, [
+            { type: "patch", summary: "p", unifiedDiff: diff("notes", "never selected", "PWNED") },
+          ]),
+        ),
+      ),
+      /Unauthorized patch path: notes/,
+    );
+    assert.equal(await readFile(join(root, "notes"), "utf8"), "never selected\n");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a selected skill does not authorize a patch to its own file", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" });
+  try {
+    const skill = join(root, ".github", "skills", "Testing");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "rules\n");
+    await engine.setTask("t");
+    await engine.addSkill("testing");
+    await engine.addSelection({ path: "a.txt" });
+    const { request } = await engine.buildRequest();
+    assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+    await assert.rejects(
+      engine.receive(
+        frame(
+          reply(request, [
+            {
+              type: "patch",
+              summary: "p",
+              unifiedDiff: diff(".github/skills/Testing/SKILL.md", "rules", "owned"),
+            },
+          ]),
+        ),
+      ),
+      /Unauthorized patch path/,
+    );
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("repeated selections of one file authorize that path exactly once", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "one\ntwo\nthree\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt", start: 1, end: 1 });
+    await engine.addSelection({ path: "a.txt", start: 3, end: null });
+    const { request } = await engine.buildRequest();
+    assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("patch actions are combined in order and each must be complete", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n", "b.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    await engine.addSelection({ path: "b.txt" });
+    const { request } = await engine.buildRequest();
+    const complete = [
+      { type: "patch" as const, summary: "a", unifiedDiff: diff("a.txt", "old", "new") },
+      { type: "patch" as const, summary: "b", unifiedDiff: diff("b.txt", "old", "new") },
+    ];
+    // A segment that lost its final newline would fuse onto the next header.
+    await assert.rejects(
+      engine.receive(
+        frame(
+          reply(request, [
+            { ...complete[0]!, unifiedDiff: complete[0]!.unifiedDiff.slice(0, -1) },
+            complete[1]!,
+          ]),
+        ),
+      ),
+      /Patch action is incomplete/,
+    );
+    await engine.receive(frame(reply(request, complete)));
+    assert.deepEqual(engine.state.patchReview?.paths, ["a.txt", "b.txt"]);
+    assert.equal(engine.state.patchReview?.additions, 2);
+    await engine.apply();
+    assert.equal(await readFile(join(root, "a.txt"), "utf8"), "new\n");
+    assert.equal(await readFile(join(root, "b.txt"), "utf8"), "new\n");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("more distinct files than maxFiles are rejected", async () => {
+  const { root, store, engine } = await fixture(
+    { "a.txt": "old\n", "b.txt": "old\n" },
+    {
+      maxFiles: 1,
+    },
+  );
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    await engine.addSelection({ path: "b.txt" });
+    const { request } = await engine.buildRequest();
+    await assert.rejects(
+      engine.receive(
+        frame(
+          reply(request, [
+            { type: "patch", summary: "a", unifiedDiff: diff("a.txt", "old", "new") },
+            { type: "patch", summary: "b", unifiedDiff: diff("b.txt", "old", "new") },
+          ]),
+        ),
+      ),
+      /limit is 1/,
+    );
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a response beyond maxOutputTokens is rejected before schema validation", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" }, { maxOutputTokens: 40 });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    const { request } = await engine.buildRequest();
+    await assert.rejects(
+      engine.receive(frame(reply(request, [{ type: "note", text: "word ".repeat(200) }]))),
+      /exceeds maxOutputTokens/,
+    );
+    assert.equal(engine.state.activeResponse, undefined);
+    // activeRequest now names the request that authorized an accepted response, so a rejection
+    // leaves it unset; retryability lives in the open-turn set instead.
+    assert.equal(engine.state.activeRequest, undefined);
+    assert.deepEqual(
+      engine.turns().map((t) => [t.turnId, t.attempts]),
+      [[request.turnId, 1]],
+    );
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("apply refuses when an affected file changed after the check", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    const { request } = await engine.buildRequest();
+    await engine.receive(
+      frame(
+        reply(request, [{ type: "patch", summary: "p", unifiedDiff: diff("a.txt", "old", "new") }]),
+      ),
+    );
+    await writeFile(join(root, "a.txt"), "changed underneath\n");
+    await assert.rejects(engine.apply(), /changed since patch check/);
+    assert.equal(await readFile(join(root, "a.txt"), "utf8"), "changed underneath\n");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("fingerprints are recorded before the Git check runs", async () => {
+  const calls: string[] = [];
+  const recording: RepositoryPort = {
+    ...gitRepository,
+    async checkPatch(...args): Promise<ProcessResult> {
+      calls.push("check");
+      return gitRepository.checkPatch(...args);
+    },
+    async fingerprintPaths(...args) {
+      calls.push("fingerprint");
+      return gitRepository.fingerprintPaths(...args);
+    },
+  };
+  // The recorder is injected into the fixture's own engine: a second Engine over this store
+  // would create a session while the first lock is still held, which the store refuses.
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" }, {}, recording);
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    const { request } = await engine.buildRequest();
+    await engine.receive(
+      frame(
+        reply(request, [{ type: "patch", summary: "p", unifiedDiff: diff("a.txt", "old", "new") }]),
+      ),
+    );
+    assert.deepEqual(calls, ["fingerprint", "check"]);
+    calls.length = 0;
+    await engine.check();
+    assert.deepEqual(calls, ["fingerprint", "check"]);
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an armed handoff cannot launder authorization for a path it names", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n", "b.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "b.txt" });
+    const first = (await engine.buildRequest()).request;
+    await engine.receive(
+      frame(
+        reply(first, [{ type: "patch", summary: "p", unifiedDiff: diff("b.txt", "old", "new") }]),
+      ),
+    );
+    await engine.apply();
+    await engine.removeSelection("b.txt");
+    await engine.addSelection({ path: "a.txt" });
+    await engine.armHandoff(true);
+    const { request } = await engine.buildRequest();
+    // The handoff carries b.txt into a chat that never selected it, as prior-session memory.
+    const handoff = request.context.find((item) => item.label.startsWith("handoff:"));
+    assert.equal(handoff?.kind, "evidence");
+    assert.match(handoff!.content, /Files patched: b\.txt/);
+    // Evidence authorizes nothing; only the selected source item does.
+    assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+    await assert.rejects(
+      engine.receive(
+        frame(
+          reply(request, [
+            { type: "patch", summary: "p", unifiedDiff: diff("b.txt", "new", "owned") },
+          ]),
+        ),
+      ),
+      /Unauthorized patch path: b\.txt/,
+    );
+    assert.equal(await readFile(join(root, "b.txt"), "utf8"), "new\n");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("turn identifiers pass 9999 without wrapping or losing padding", async () => {
+  const { root, store, engine } = await fixture({ "a.txt": "old\n" });
+  try {
+    await engine.setTask("t");
+    await engine.addSelection({ path: "a.txt" });
+    engine.state.nextTurn = 9999;
+    assert.equal((await engine.buildRequest()).request.turnId, "9999");
+    assert.equal((await engine.buildRequest()).request.turnId, "10000");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an unknown template is refused, including inherited object keys", async () => {
+  const { root, store, engine } = await fixture();
+  try {
+    for (const value of ["constructor", "toString", "__proto__", "bogus"])
+      await assert.rejects(engine.setTemplate(value as never), /Unknown template/);
+    assert.equal(engine.state.template, "implement");
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});

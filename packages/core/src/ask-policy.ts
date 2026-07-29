@@ -1,0 +1,126 @@
+import { estimateTokens, normalizeRepositoryPath, selectionLabel } from "./context.js";
+import { inspectArgv } from "./command-policy.js";
+import type {
+  AskEntry,
+  ContextAsk,
+  ContextItem,
+  Refusal,
+  RequestCommandAction,
+  RequestContextAction,
+  SourceSelection,
+} from "@webilot/domain";
+
+export type NormalizedAsk = Extract<ContextAsk, { ask: string }>;
+export interface AskResolution {
+  entry: AskEntry;
+  selection?: SourceSelection;
+  query?: { query: string; scope?: string };
+}
+
+const GLOB = /[*?[\]{}]/;
+
+export const askId = (turnId: string, actionIndex: number, askIndex: number): string =>
+  `${turnId}.${actionIndex}.${askIndex}`;
+
+// The legacy path is taken verbatim. Its "path:1-2" grammar is the exact ambiguity typed asks
+// removed, so re-splitting it on a colon here would be guessing at a path.
+export function normalizeAsk(ask: ContextAsk): NormalizedAsk {
+  return "ask" in ask ? ask : { ask: "file", path: ask.path, reason: ask.reason };
+}
+
+function selectionFor(path: string, start?: number, end?: number | null): SourceSelection {
+  const normalized = normalizeRepositoryPath(path);
+  if (start === undefined) return { path: normalized };
+  if (end === undefined) return { path: normalized, start, end: start };
+  if (end !== null && end < start) throw new Error(`Ask range end precedes start: ${path}`);
+  return { path: normalized, start, end };
+}
+
+export function resolveContextAsks(
+  turnId: string,
+  actionIndex: number,
+  action: RequestContextAction,
+  selections: SourceSelection[],
+): AskResolution[] {
+  const selected = new Set(selections.map(selectionLabel));
+  return action.requests.map((raw, askIndex) => {
+    // A model-supplied identifier is ignored; position in the accepted envelope is the identity.
+    const ask = normalizeAsk(raw);
+    const base = { id: askId(turnId, actionIndex, askIndex), turnId, reason: ask.reason };
+    if (ask.ask === "search")
+      return {
+        entry: {
+          ...base,
+          kind: "search",
+          display: `search ${JSON.stringify(ask.query)}${ask.scope ? ` in ${ask.scope}` : ""}`,
+          status: "pending",
+        },
+        query: { query: ask.query, ...(ask.scope === undefined ? {} : { scope: ask.scope }) },
+      };
+    const refuse = (refusal: Refusal, display: string): AskResolution => ({
+      entry: { ...base, kind: "file", display, status: "refused", refusal },
+    });
+    // A glob names no single file, and expanding one would disclose whatever it happened to
+    // match. Globs are a search scope only, because a search returns coordinates, not content.
+    if (GLOB.test(ask.path)) return refuse("unsafe_path", `glob is not a file ask: ${ask.path}`);
+    let selection: SourceSelection;
+    try {
+      selection = selectionFor(ask.path, ask.start, ask.end);
+    } catch (e) {
+      return refuse("unsafe_path", (e as Error).message);
+    }
+    const display = selectionLabel(selection);
+    if (selected.has(display)) return refuse("duplicate", display);
+    return { entry: { ...base, kind: "file", display, status: "pending" }, selection };
+  });
+}
+
+export function resolveCommandAsk(
+  turnId: string,
+  actionIndex: number,
+  action: RequestCommandAction,
+): AskResolution {
+  const decision = inspectArgv(action.argv);
+  return {
+    entry: {
+      id: askId(turnId, actionIndex, 0),
+      turnId,
+      kind: "command",
+      // Rendered as JSON so the vector is never shown as a shell string it was never parsed from.
+      display: JSON.stringify(action.argv),
+      reason: action.purpose,
+      status: decision.allowed ? "pending" : "refused",
+      ...(decision.allowed ? {} : { refusal: "not_allowlisted" as const }),
+    },
+  };
+}
+
+export function refusalItem(ledger: AskEntry[], index: number): ContextItem | undefined {
+  // Refusals only. A grant is authority and expires with the turn that supplied it; carrying
+  // one forward would let a stale ask keep authorizing disclosure.
+  const refused = ledger.filter((e) => e.status === "refused");
+  if (!refused.length) return undefined;
+  const turnId = refused.reduce((a, b) => (Number(b.turnId) > Number(a.turnId) ? b : a)).turnId;
+  const content = [
+    "Requests already refused in this session. Do not ask for them again; ask for something else or reason from the evidence you have.",
+    ...refused.map(
+      (e) => `- ${e.turnId} ${e.kind}: ${e.display} — refused (${e.refusal ?? "declined"})`,
+    ),
+  ].join("\n");
+  return {
+    id: `asks-${index}`,
+    kind: "evidence",
+    label: `asks:${turnId}`,
+    content,
+    priority: 80,
+    estimatedTokens: estimateTokens(content),
+  };
+}
+
+export function validateCoveredTurns(claimed: string[], supplied: string[]): string | undefined {
+  const have = new Set(supplied);
+  const missing = claimed.find((turnId) => !have.has(turnId));
+  return missing === undefined
+    ? undefined
+    : `Compaction claims turn ${missing}, which was not supplied in the packed turn history`;
+}

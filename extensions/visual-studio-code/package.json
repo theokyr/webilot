@@ -1,0 +1,96 @@
+{
+  "name": "webilot-vscode",
+  "displayName": "Webilot",
+  "description": "A local-first coding agent sidebar for the Webilot harness.",
+  "version": "0.1.0",
+  "publisher": "webilot",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:webilot.sidebar",
+    "onCommand:webilot.open",
+    "onCommand:webilot.addLinesToContext"
+  ],
+  "main": "./out/extension.cjs",
+  "files": [
+    "out/extension.cjs",
+    "media/webilot.svg",
+    "README.md"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "webilot.open",
+        "title": "Open for Active Repository",
+        "category": "Webilot"
+      },
+      {
+        "command": "webilot.addLinesToContext",
+        "title": "Add Lines to Context",
+        "category": "Webilot",
+        "icon": "$(add)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "webilot",
+          "title": "Webilot",
+          "icon": "media/webilot.svg"
+        }
+      ]
+    },
+    "views": {
+      "webilot": [
+        {
+          "type": "webview",
+          "id": "webilot.sidebar",
+          "name": "Agent"
+        }
+      ]
+    },
+    "menus": {
+      "editor/context": [
+        {
+          "command": "webilot.addLinesToContext",
+          "group": "webilot@1",
+          "when": "editorTextFocus && resourceScheme == file"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "webilot.open",
+          "group": "navigation@1",
+          "when": "view == webilot.sidebar"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "harness": "npm --prefix ../.. run build",
+    "compile": "tsc -p ./tsconfig.json --noEmit",
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.cjs",
+    "build": "npm run clean && npm run harness && npm run compile && npm run bundle && tsc -p ./tsconfig.test.json",
+    "test": "npm run build && node --test ./out/test/*.test.js",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --out webilot-vscode.vsix",
+    "check": "npm run test && npm run package"
+  },
+  "dependencies": {
+    "@webilot/core": "file:../../packages/core",
+    "@webilot/infra": "file:../../packages/infra"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "@vscode/vsce": "^3.6.2",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

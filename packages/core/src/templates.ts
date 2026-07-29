@@ -1,0 +1,13 @@
+import type { TemplateId } from "@webilot/domain";
+export const templates: Record<TemplateId, string> = {
+  implement:
+    "Implement the smallest complete behavior that satisfies the task. Return complete patches only and request context when evidence is insufficient.",
+  investigate:
+    "Investigate from the supplied evidence. Prefer findings and exact context requests; do not speculate or patch without sufficient evidence.",
+  "repair-patch":
+    "Repair the described defect with a minimal complete patch. Preserve unrelated behavior and propose inert validation commands.",
+  review:
+    "Review the supplied sources for concrete correctness, security, and maintainability issues. Cite exact evidence and patch only authorized paths.",
+  compact:
+    "Compact the session so far into one durable digest a fresh chat can resume from: the goal, the decisions taken, what was tried, and what remains. Return exactly one compaction action whose coveredTurns names only turn identifiers present in the supplied turn history, and emit no patch.",
+};

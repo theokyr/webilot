@@ -1,0 +1,40 @@
+{
+  "name": "webilot",
+  "version": "1.0.0",
+  "description": "Local-first engineering harness for constrained web chat",
+  "type": "module",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "bin": {
+    "webilot": "packages/cli/dist/bin.js",
+    "webilot-web": "packages/server/dist/bin.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx packages/cli/src/bin.ts",
+    "typecheck": "tsc --noEmit && tsc -p packages/web --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run build --silent && node --import tsx --test \"test/**/*.test.ts\"",
+    "build": "tsc -b packages/domain packages/core packages/infra packages/tui packages/cli packages/server && tsc -p packages/web",
+    "web": "node scripts/web.mjs",
+    "web:dev": "node scripts/web.mjs --watch",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "@types/node": "^22.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-prettier": "^10.0.0",
+    "prettier": "^3.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.0",
+    "typescript-eslint": "^8.0.0"
+  },
+  "license": "MIT"
+}

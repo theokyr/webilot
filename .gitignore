@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.webilot/
+*.tsbuildinfo
+
+# Visual Studio extension build output
+/extensions/visual-studio/**/bin/
+/extensions/visual-studio/**/obj/
+
+# Visual Studio Code extension build output
+/extensions/visual-studio-code/out/
+/extensions/visual-studio-code/*.vsix

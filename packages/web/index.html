@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Webilot</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%236c9ef8'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h7' stroke='%230e1218' stroke-width='1.7' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app/main.js"></script>
+  </head>
+  <body>
+    <noscript>
+      <div class="fatal">
+        <h1 class="h2">Webilot needs JavaScript</h1>
+        <p>
+          This console is the local half of the harness. It renders repository facts, validates
+          model responses, and gates patch application; none of that runs without scripting.
+        </p>
+      </div>
+    </noscript>
+
+    <div class="app">
+      <header class="topbar">
+        <div class="topbar-row" id="topbar"></div>
+        <div class="busy-bar" id="busy" hidden></div>
+      </header>
+
+      <div class="tray" id="tray"></div>
+
+      <aside class="rail scroll" aria-label="Sessions and open turns">
+        <section class="rail-section">
+          <h2 class="rail-title">Sessions</h2>
+          <div id="rail-sessions"></div>
+        </section>
+        <section class="rail-section">
+          <h2 class="rail-title">Open turns</h2>
+          <div id="rail-turns"></div>
+        </section>
+      </aside>
+
+      <main class="main scroll" id="timeline" aria-label="Timeline"></main>
+
+      <section class="inspector" aria-label="Inspector">
+        <nav class="tabs" id="tabs" role="tablist" aria-label="Inspector panels">
+          <button
+            class="tab is-active"
+            type="button"
+            role="tab"
+            data-panel="prompt"
+            aria-controls="panel-prompt"
+            aria-selected="true"
+          >
+            Prompt
+          </button>
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            data-panel="patch"
+            aria-controls="panel-patch"
+            aria-selected="false"
+          >
+            Patch
+          </button>
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            data-panel="asks"
+            aria-controls="panel-asks"
+            aria-selected="false"
+          >
+            Asks
+          </button>
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            data-panel="events"
+            aria-controls="panel-events"
+            aria-selected="false"
+          >
+            Events
+          </button>
+          <button
+            class="tab"
+            type="button"
+            role="tab"
+            data-panel="handoff"
+            aria-controls="panel-handoff"
+            aria-selected="false"
+          >
+            Handoff
+          </button>
+        </nav>
+        <div class="inspector-body scroll">
+          <div class="panel" id="panel-prompt" role="tabpanel"></div>
+          <div class="panel" id="panel-patch" role="tabpanel" hidden></div>
+          <div class="panel" id="panel-asks" role="tabpanel" hidden></div>
+          <div class="panel" id="panel-events" role="tabpanel" hidden></div>
+          <div class="panel" id="panel-handoff" role="tabpanel" hidden></div>
+        </div>
+      </section>
+
+      <footer class="dock" id="dock"></footer>
+    </div>
+
+    <div class="modal-host" id="modal" hidden></div>
+  </body>
+</html>

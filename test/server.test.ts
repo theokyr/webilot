@@ -1,0 +1,122 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "../packages/server/src/server.js";
+
+// The command allowlist is read from the user configuration directory. Pointing at an absent
+// one keeps a developer's real allowlist out of what these tests observe.
+process.env.XDG_CONFIG_HOME = join(tmpdir(), "webilot-absent-config");
+
+const TOKEN = "t".repeat(43);
+
+async function repository(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "webilot-server-"));
+  const git = (...args: string[]): void => {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Test");
+  await writeFile(join(root, "a.txt"), "old\n");
+  git("add", "-A");
+  git("commit", "-qm", "initial");
+  return root;
+}
+
+/** A hand-written request, because fetch silently replaces any Host header it is given. */
+function raw(port: number, lines: string[]): Promise<string> {
+  return new Promise((settle, reject) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.end(`${[...lines, "connection: close", "", ""].join("\r\n")}`);
+    });
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => {
+      text += chunk;
+    });
+    socket.on("end", () => settle(text));
+    socket.on("error", reject);
+  });
+}
+
+test("the guard admits only a same-origin loopback request carrying the token", async () => {
+  const root = await repository();
+  const server = await createServer({ repository: root, port: 0, token: TOKEN });
+  const origin = `http://127.0.0.1:${server.port}`;
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const status = async (headers: Record<string, string>): Promise<number> =>
+    (
+      await fetch(`${origin}/api/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ rev: 0 }),
+      })
+    ).status;
+  try {
+    assert.equal((await fetch(`${origin}/api/snapshot`)).status, 401);
+    // Equal length, so the comparison reaches timingSafeEqual rather than short-circuiting on
+    // the length check that keeps timingSafeEqual from throwing.
+    const wrong = { authorization: `Bearer ${"x".repeat(TOKEN.length)}` };
+    assert.equal((await fetch(`${origin}/api/snapshot`, { headers: wrong })).status, 401);
+    assert.equal(
+      await status({ ...auth, origin: "http://evil.com", "content-type": "application/json" }),
+      403,
+    );
+    assert.equal(await status({ ...auth, origin, "content-type": "text/plain" }), 415);
+    // DNS rebinding survives an Origin check — the origin genuinely is the attacker's own —
+    // and is stopped here alone, so this case has to reach the wire unmediated.
+    const rebound = await raw(server.port, [
+      "GET /api/snapshot HTTP/1.1",
+      "host: evil.com",
+      `authorization: Bearer ${TOKEN}`,
+    ]);
+    assert.match(rebound, /^HTTP\/1\.1 403 /);
+    assert.match(rebound, /not a loopback authority/);
+    // A rejection matrix means nothing without the accepted case that gives it contrast.
+    assert.equal((await fetch(`${origin}/api/snapshot`, { headers: auth })).status, 200);
+  } finally {
+    await server.close("the test finished");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a session lock is taken only on demand and released by shutdown", async () => {
+  const root = await repository();
+  const server = await createServer({ repository: root, port: 0, token: TOKEN });
+  const base = `http://127.0.0.1:${server.port}`;
+  const sessions = join(server.engine.root, ".webilot", "sessions");
+  try {
+    // Booting creates no session, so a restarted server neither litters nor locks.
+    assert.deepEqual(await readdir(sessions).catch(() => []), []);
+    const created = (await (
+      await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          origin: base,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ rev: 0 }),
+      })
+    ).json()) as { snapshot: { session?: { id: string } } };
+    const lock = join(sessions, created.snapshot.session!.id, "writer.lock");
+    assert.equal(existsSync(lock), true);
+    // An open SSE response keeps its socket alive. Without closeAllConnections() the close
+    // never resolves, the process is killed hard, and this lock survives into the manual
+    // recovery the spec deliberately leaves to a human.
+    const stream = await fetch(`${base}/api/events?t=${TOKEN}`);
+    assert.equal(stream.status, 200);
+    await server.close("the test finished");
+    assert.equal(existsSync(lock), false);
+    await stream.body?.cancel().catch(() => undefined);
+  } finally {
+    await server.close("the test finished");
+    await rm(root, { recursive: true, force: true });
+  }
+});
