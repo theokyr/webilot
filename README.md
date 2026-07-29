@@ -33,7 +33,7 @@ Webilot supports Linux, macOS, and Windows and requires Node.js 22 or newer and 
 Install Node.js 22+ with your distribution package manager or a version manager, and ensure Git plus a desktop clipboard provider are available. On headless Linux, clipboard exchange requires an active X11 or Wayland session (for example, `xsel` on X11).
 
 ```sh
-git clone <webilot-repository-url>
+git clone https://github.com/theokyr/webilot.git
 cd webilot
 npm install
 npm run build
@@ -52,6 +52,8 @@ npm run dev -- /path/to/repository
 Install Node.js 22+ and Git (the Xcode Command Line Tools provide Git). macOS's native clipboard is used automatically.
 
 ```sh
+git clone https://github.com/theokyr/webilot.git
+cd webilot
 npm install
 npm run build
 npm link
@@ -63,6 +65,8 @@ webilot /path/to/repository
 Install Node.js 22+ and Git for Windows, then run from PowerShell, Windows Terminal, or Command Prompt. Native Windows clipboard support is automatic. Both drive-letter and slash-style repository paths are accepted by the CLI; protocol paths always remain safe repository-relative paths.
 
 ```powershell
+git clone https://github.com/theokyr/webilot.git
+cd webilot
 npm install
 npm run build
 npm link
@@ -221,3 +225,7 @@ npm run build
 ```
 
 Run the complete local quality gate with `npm run check`. Use `npm run format` to apply Prettier formatting.
+
+## License
+
+Webilot is released under the [MIT License](LICENSE).

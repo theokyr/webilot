@@ -604,7 +604,8 @@ Spawning `process.execPath` with a resolved JS entry means no `.cmd` shims, no P
 **Fresh clone to working UI:**
 
 ```sh
-git clone git@theo-git:theo/webharness.git && cd webharness
+git clone https://github.com/theokyr/webilot.git
+cd webilot
 npm install
 npm run web -- .
 ```
