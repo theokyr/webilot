@@ -2,7 +2,10 @@ import type {
   BuildResult,
   ContextKind,
   CopyResult,
+  MutationResult,
   ReceiveResult,
+  RejectionCopyResult,
+  RejectionEnvelope,
   RequestPreview,
 } from "@webilot/server";
 import { ApiFailure, getJson, getText, post } from "../api.js";
@@ -29,22 +32,12 @@ import { clearError, setNotice, snapshot, subscribe, ui } from "../state.js";
 
 interface Rejection {
   message: string;
-  /** Absent when the refusal was not a candidate rejection, so no stage is claimed. */
-  stage?: string;
+  /** The harness's own diagnostic. Absent only when the refusal produced none. */
+  envelope?: RejectionEnvelope;
 }
 
-/** Presentational only. The engine owns every one of these decisions; this just names the wall. */
-const STAGES = ["frame", "repair", "JSON", "binding", "schema", "policy", "git"] as const;
-const AT: ReadonlyArray<readonly [RegExp, string]> = [
-  [/^Response must be exactly one raw JSON object or fenced json block/, "frame"],
-  [/^JSON parse failed/, "JSON"],
-  [/does not match an open turn|does not match its recorded digest/, "binding"],
-  [/^\s*[[{]/, "schema"],
-  [/^git apply(?: check)? failed/, "git"],
-];
-// Everything the engine refuses between binding and Git is a policy decision, so an unrecognized
-// sentence is reported as policy rather than guessed into a stage it may not belong to.
-const stageOf = (message: string): string => AT.find(([p]) => p.test(message))?.[1] ?? "policy";
+/** Presentational only. The order mirrors the engine's own receive path, and nothing is guessed. */
+const STAGES = ["frame", "json", "binding", "budget", "schema", "policy", "git"] as const;
 const say = (cause: unknown): string =>
   cause instanceof ApiFailure ? cause.message : String(cause);
 
@@ -474,18 +467,72 @@ async function accept(): Promise<void> {
     // The text stays in the box, and the turn stays open, so a correction can be pasted against
     // the same turn without rebuilding anything.
     const message = say(cause);
-    const rejected = cause instanceof ApiFailure && cause.code === "rejected";
-    rejection = { message, ...(rejected ? { stage: stageOf(message) } : {}) };
+    const envelope = cause instanceof ApiFailure ? cause.rejection : undefined;
+    rejection = { message, ...(envelope ? { envelope } : {}) };
     renderFeedback();
+    // The refusal is the one moment the notice is wanted, so it goes to the clipboard with it.
+    // Nothing is transmitted: pasting it back is still the operator's gesture.
+    if (envelope && envelope.stage !== "harness") await handBack(true);
   }
 }
 
+/**
+ * The refusal, as the harness stated it. Codes and suggestions are rendered verbatim from the
+ * diagnostic; nothing here re-derives a stage, a cause, or a correction from the sentence.
+ */
+async function handBack(automatic = false): Promise<void> {
+  const rev = snapshot()?.rev ?? 0;
+  try {
+    const result = await post<RejectionCopyResult>("/api/response/rejection/copy", { rev });
+    // The clipboard can refuse without the document's permission or activation; the button below
+    // stays, so a refusal here is reported rather than swallowed or retried.
+    setNotice(
+      (await copyText(result.json))
+        ? `Rejection copied (${bytes(result.bytes)}). Paste it into the same chat; the turn stays open and a corrected reply binds to it.`
+        : "The rejection notice could not reach the clipboard. Use “Copy rejection for the chat” below.",
+    );
+  } catch (cause) {
+    if (!automatic) setNotice(say(cause));
+  }
+}
+
+async function dismissRejection(): Promise<void> {
+  const backed = rejection?.envelope !== undefined && snapshot()?.rejection !== undefined;
+  rejection = null;
+  renderFeedback();
+  if (!backed) return;
+  try {
+    await post<MutationResult>("/api/response/rejection/clear", { rev: snapshot()?.rev ?? 0 });
+  } catch (cause) {
+    setNotice(say(cause));
+  }
+}
+
+function issues(envelope: RejectionEnvelope): Child[] {
+  return envelope.errors.map((error) =>
+    el(
+      "div",
+      { class: "card-body" },
+      el(
+        "div",
+        { class: "row row-tight" },
+        el("span", { class: "badge badge-warn" }, error.code),
+        el("span", { class: "banner-body" }, error.message),
+      ),
+      error.suggestions.length
+        ? el("ul", { class: "hint" }, ...error.suggestions.map((text) => el("li", {}, text)))
+        : el("p", { class: "hint dim" }, "No correction could be derived with confidence."),
+    ),
+  );
+}
+
 function renderFeedback(): void {
-  const key = rejection ? `${rejection.stage ?? "-"}|${rejection.message}` : "";
+  const envelope = rejection?.envelope;
+  const key = rejection ? `${envelope?.stage ?? "-"}|${rejection.message}` : "";
   if (key === feedbackKey) return;
   feedbackKey = key;
   if (!rejection) return render(feedback);
-  const stage = rejection.stage;
+  const stage = envelope?.stage;
   render(
     feedback,
     el(
@@ -499,10 +546,9 @@ function renderFeedback(): void {
         {
           class: "btn btn-sm btn-ghost",
           type: "button",
-          onClick: () => {
-            rejection = null;
-            renderFeedback();
-          },
+          // Dismissing a harness-backed refusal drops it there too, so it stops riding into the
+          // next request. Dismissing a local failure only clears this banner.
+          onClick: () => void dismissRejection(),
         },
         "Dismiss",
       ),
@@ -514,6 +560,25 @@ function renderFeedback(): void {
           ...STAGES.map((name) =>
             el("span", { class: `pill ${name === stage ? "pill-danger" : "pill-muted"}` }, name),
           ),
+        )
+      : null,
+    envelope ? frag(...issues(envelope)) : null,
+    envelope && envelope.stage !== "harness"
+      ? el(
+          "div",
+          { class: "row right" },
+          el(
+            "button",
+            { class: "btn btn-sm btn-primary", type: "button", onClick: () => void handBack() },
+            "Copy rejection for the chat",
+          ),
+        )
+      : null,
+    envelope
+      ? el(
+          "p",
+          { class: "hint" },
+          "The notice repeats only this turn's identity and the errors above. It carries no source, grants no path, and advances no turn.",
         )
       : null,
     el(
@@ -635,6 +700,17 @@ export function mount(host: HTMLElement): void {
     ),
     feedback,
   );
-  subscribe(renderControls);
+  subscribe(() => {
+    renderControls();
+    // A refusal outlives this page: the harness holds it until its turn resolves, so a reload
+    // still shows what was refused and still offers the notice.
+    const stored = snapshot()?.rejection;
+    if (!rejection && stored)
+      rejection = { message: stored.envelope.errors[0]?.message ?? "", envelope: stored.envelope };
+    // A banner backed by the harness disappears when the harness drops it, and only then. A
+    // local-only failure — a stale revision, a transport error — is left alone.
+    else if (rejection?.envelope && !stored) rejection = null;
+    renderFeedback();
+  });
   renderControls();
 }

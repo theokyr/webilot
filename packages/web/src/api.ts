@@ -1,18 +1,22 @@
-import type { ErrorBody, ErrorCode, Snapshot } from "@webilot/server";
+import type { ErrorBody, ErrorCode, RejectionEnvelope, Snapshot } from "@webilot/server";
 import { applySnapshot, beginWork, clearError, endWork, rev, setError } from "./state.js";
 
 /** The one error type the views render. `message` is the server's sentence, never reworded here. */
 export class ApiFailure extends Error {
   readonly rev?: number;
+  /** Present on a refused candidate: the harness's own coded diagnostic, never re-derived here. */
+  readonly rejection?: RejectionEnvelope;
   constructor(
     readonly status: number,
     readonly code: ErrorCode,
     message: string,
     rev?: number,
+    rejection?: RejectionEnvelope,
   ) {
     super(message);
     this.name = "ApiFailure";
     if (rev !== undefined) this.rev = rev;
+    if (rejection !== undefined) this.rejection = rejection;
   }
 }
 
@@ -58,6 +62,7 @@ async function failure(response: Response): Promise<ApiFailure> {
       ? body.message
       : `${response.status} ${response.statusText}`,
     typeof body.rev === "number" ? body.rev : undefined,
+    body.rejection,
   );
 }
 

@@ -57,6 +57,8 @@ interface ResponseArtifact {
   turnId: string;
   status: ResponseStatus;
   summary: string;
+  /** Optional prose the model addressed to the operator. */
+  message?: string;
   actions: ResponseAction[];
   continuation: string | null;
 }
@@ -506,7 +508,8 @@ function actionCard(
         ],
       );
     case "note":
-      return card("", [el("span", { class: "card-title" }, "note")], fromChat("note · from web chat", action.text)); // prettier-ignore
+      // Either spelling carries the same prose; which one arrived is a transport detail.
+      return card("", [el("span", { class: "card-title" }, "note")], fromChat("note · from web chat", action.text ?? action.message ?? "")); // prettier-ignore
   }
 }
 
@@ -561,6 +564,18 @@ function modelCard(
     [
       ...bands(turn, state, facts),
       ...fromChat("summary · from web chat", response.summary),
+      // Prose the model addressed to the operator: the sentence beside a question, a caveat, or
+      // a hand-back. Shown as chat, still labelled untrusted, and authorizing nothing.
+      response.message
+        ? card(
+            "card-message",
+            [
+              el("span", { class: "card-title" }, "message"),
+              el("span", { class: "badge badge-untrusted" }, "from web chat"),
+            ],
+            [untrusted(response.message)],
+          )
+        : null,
       response.actions.map((action, index) => actionCard(action, index, turn.turnId, state)),
       response.continuation === null
         ? null

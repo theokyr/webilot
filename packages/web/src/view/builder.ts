@@ -74,13 +74,26 @@ export function mount(host: HTMLElement): void {
   const criteriaMark = el("span", { class: "badge" }, "saved");
   const systemPromptMark = el("span", { class: "badge" }, "saved");
 
+  /**
+   * Leaving a field commits it. The explicit Save button stays, because it says what happened and
+   * reports refusals, but an operator who typed a task and clicked into the source browser should
+   * not find an unsaved box behind them. Reverting is the one exception: mousedown moves focus
+   * before the click lands, so a blur save would commit the very text Revert is about to discard.
+   */
+  const leaving = (event: FocusEvent, save: () => Promise<void>): void => {
+    const to = event.relatedTarget;
+    if (to instanceof HTMLElement && to.dataset.revert !== undefined) return;
+    void save();
+  };
+
   const taskBox = el("textarea", {
     class: "textarea",
     rows: 5,
     placeholder: "What should the model do? One paragraph is usually enough.",
     onInput: () => marks(),
+    onBlur: (event) => leaving(event, saveTask),
     onKeyDown: (event) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveTask();
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveTask(false);
     },
   });
   const criteriaBox = el("textarea", {
@@ -89,8 +102,9 @@ export function mount(host: HTMLElement): void {
     spellcheck: false,
     placeholder: "One acceptance criterion per line",
     onInput: () => marks(),
+    onBlur: (event) => leaving(event, saveCriteria),
     onKeyDown: (event) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveCriteria();
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveCriteria(false);
     },
   });
   const systemPromptBox = el("textarea", {
@@ -100,8 +114,9 @@ export function mount(host: HTMLElement): void {
     spellcheck: false,
     placeholder: "Empty disables the request-level system prompt.",
     onInput: () => marks(),
+    onBlur: (event) => leaving(event, saveSystemPrompt),
     onKeyDown: (event) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveSystemPrompt();
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void saveSystemPrompt(false);
     },
   });
   const criteriaLines = (): string[] =>
@@ -122,18 +137,22 @@ export function mount(host: HTMLElement): void {
     systemPromptMark.textContent = systemPromptDirty ? "unsaved" : "saved";
   }
 
-  async function saveTask(): Promise<void> {
-    if (taskBox.value === serverTask) return setNotice("The task is unchanged.");
+  // `quiet` is set by the blur path: an unchanged field the operator merely tabbed through is
+  // not news, while pressing Save on one is.
+  async function saveTask(quiet = true): Promise<void> {
+    if (taskBox.value === serverTask)
+      return quiet ? undefined : setNotice("The task is unchanged.");
     await attempt(() => post("/api/session/task", { task: taskBox.value }));
   }
-  async function saveCriteria(): Promise<void> {
+  async function saveCriteria(quiet = true): Promise<void> {
     if (criteriaLines().join("\n") === serverCriteria)
-      return setNotice("The acceptance criteria are unchanged.");
+      return quiet ? undefined : setNotice("The acceptance criteria are unchanged.");
     await attempt(() => post("/api/session/criteria", { criteria: criteriaLines() }));
   }
-  async function saveSystemPrompt(): Promise<void> {
+  async function saveSystemPrompt(quiet = true): Promise<void> {
     const value = systemPromptBox.value.trim();
-    if (value === serverSystemPrompt) return setNotice("The system prompt is unchanged.");
+    if (value === serverSystemPrompt)
+      return quiet ? undefined : setNotice("The system prompt is unchanged.");
     await attempt(() => post("/api/session/system-prompt", { systemPrompt: value }));
   }
 
@@ -414,6 +433,8 @@ export function mount(host: HTMLElement): void {
             {
               class: "btn btn-sm btn-ghost",
               type: "button",
+              // Named so the blur handler can tell a discard from a commit; see `leaving`.
+              data: { revert: "1" },
               onClick: () => {
                 systemPromptBox.value = serverSystemPrompt;
                 marks();
@@ -426,7 +447,7 @@ export function mount(host: HTMLElement): void {
             {
               class: "btn btn-sm btn-primary",
               type: "button",
-              onClick: () => void saveSystemPrompt(),
+              onClick: () => void saveSystemPrompt(false),
             },
             "Save",
           ),
@@ -446,7 +467,7 @@ export function mount(host: HTMLElement): void {
       ),
       section(
         "Task",
-        "Saving a task also clears any carried continuation, so a partial reply written for an abandoned task cannot ride into the next request.",
+        "Leaving the box saves it; Revert discards instead. Saving a task also clears any carried continuation, so a partial reply written for an abandoned task cannot ride into the next request.",
         el(
           "div",
           { class: "row row-tight" },
@@ -458,6 +479,8 @@ export function mount(host: HTMLElement): void {
             {
               class: "btn btn-sm btn-ghost",
               type: "button",
+              // Named so the blur handler can tell a discard from a commit; see `leaving`.
+              data: { revert: "1" },
               onClick: () => {
                 taskBox.value = serverTask;
                 marks();
@@ -467,7 +490,11 @@ export function mount(host: HTMLElement): void {
           ),
           el(
             "button",
-            { class: "btn btn-sm btn-primary", type: "button", onClick: () => void saveTask() },
+            {
+              class: "btn btn-sm btn-primary",
+              type: "button",
+              onClick: () => void saveTask(false),
+            },
             "Save",
           ),
         ),
@@ -487,6 +514,8 @@ export function mount(host: HTMLElement): void {
             {
               class: "btn btn-sm btn-ghost",
               type: "button",
+              // Named so the blur handler can tell a discard from a commit; see `leaving`.
+              data: { revert: "1" },
               onClick: () => {
                 criteriaBox.value = serverCriteria;
                 marks();
@@ -496,7 +525,11 @@ export function mount(host: HTMLElement): void {
           ),
           el(
             "button",
-            { class: "btn btn-sm btn-primary", type: "button", onClick: () => void saveCriteria() },
+            {
+              class: "btn btn-sm btn-primary",
+              type: "button",
+              onClick: () => void saveCriteria(false),
+            },
             "Save",
           ),
         ),

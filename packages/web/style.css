@@ -1498,6 +1498,16 @@ button.chip:hover {
   border-left: 3px solid var(--warn);
 }
 
+/* Model prose addressed to the operator: chat, not a harness statement, and never a fact. */
+.card-message {
+  border-left: 3px solid var(--warn);
+  background: color-mix(in oklab, var(--warn) 6%, var(--surface));
+}
+
+.card-message .untrusted {
+  line-height: 1.6;
+}
+
 .card-danger {
   border-color: color-mix(in oklab, var(--del) 45%, var(--line));
 }
