@@ -190,7 +190,9 @@ A model may ask for context or for a command. Asks are resolved locally before y
 
 ## Durable State
 
-Each repository has a Webilot session directory containing an atomic `state.json` projection, an append-only `events.jsonl`, an `inbox/` of raw candidates, and per-turn request, raw response, repaired response, parsed response, patch, compaction, and command-output artifacts.
+Sessions live under your home directory, never in the repository. Each repository gets a project directory at `${WEBILOT_HOME:-~/.webilot}/projects/<slug>/`, where the slug is the repository's absolute path with every run of non-alphanumerics folded to a dash — the shape Claude Code and Codex use — and a `project.json` beside it records which repository that is. A session is listed for a repository only when the session's own recorded root matches, so a slug collision cannot leak another repository's chats into this one. Sessions an older Webilot wrote into `<repo>/.webilot/sessions` are moved into place on the next start, and the empty directories they leave are removed.
+
+Each session directory contains an atomic `state.json` projection, an append-only `events.jsonl`, an `inbox/` of raw candidates, and per-turn request, raw response, repaired response, parsed response, patch, compaction, and command-output artifacts.
 
 Every pasted candidate is written to `inbox/` under a name derived from its own bytes and the clock, and a receipt event is appended, before anything is decoded or bound. A candidate that answers no open turn therefore still leaves evidence, and a retry never overwrites an earlier attempt. If transport repair changes a candidate, the repaired text is saved separately and the event records each repair code and count. A rejection remains in the append-only event log and does not become the active response; every open turn stays retryable with its own identity.
 

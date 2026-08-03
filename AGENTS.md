@@ -20,6 +20,7 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 - Refuse at the boundary that refused, with an enumerated code, the locally derived facts, and a suggestion only where one is derivable from what the harness already holds. Never rebuild a stage or a cause by matching prose, and never let a suggestion authorize anything.
 - Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression.
 - Do not restore, reset, or stash an operator's dirty worktree.
+- Keep session storage out of the repository. Sessions live under `${WEBILOT_HOME:-~/.webilot}/projects/<slug>/sessions/`, the slug is a readable name rather than an identity, and a session belongs to a repository only when its own persisted `repositoryRoot` says so.
 
 ## Dependency Boundaries
 

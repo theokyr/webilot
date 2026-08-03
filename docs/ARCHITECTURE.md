@@ -53,7 +53,17 @@ Each is a TypeScript workspace package with an explicit public entry point. Depe
 
 ## Session Storage
 
-Each repository gets a `.webilot/sessions/<session-id>/` directory:
+Sessions live under the operator's home directory, never in the repository. Each repository is a project directory named after its absolute path with every run of non-alphanumerics folded to a dash, in the shape Claude Code and Codex use:
+
+```text
+${WEBILOT_HOME:-~/.webilot}/projects/-home-you-src-example/
+  project.json
+  sessions/<session-id>/
+```
+
+`project.json` records the repository root the directory belongs to, so an otherwise opaque slug stays legible. The slug is a name, not an identity: two paths could in principle fold to the same one, so a session is listed for a repository only when its own persisted `repositoryRoot` matches. Sessions written by an older Webilot into `<repo>/.webilot/sessions` are moved into the project directory at startup, and the empty scaffolding they leave behind is removed; a session identifier that already exists at the destination is left in place and reported rather than merged.
+
+Each `sessions/<session-id>/` directory holds:
 
 ```text
 state.json

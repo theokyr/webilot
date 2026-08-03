@@ -17,6 +17,13 @@ export async function createWebilot(
 ): Promise<Engine> {
   const repository = await inspectRepository(resolve(repositoryPath));
   const store = new SessionStore(repository.root);
+  // Sessions used to live in the repository. Moving them is a startup step rather than an
+  // operator chore, because every other path here assumes one home for a project's sessions.
+  const moved = await store.migrateLegacySessions();
+  if (moved.length)
+    process.stderr.write(
+      `webilot: moved ${moved.length} session${moved.length === 1 ? "" : "s"} out of ${repository.root}/.webilot into ${store.base}\n`,
+    );
   const engine = new Engine(repository.root, store, gitRepository, fileContext, options);
   if (options.open !== false) await engine.open(undefined, options.sessionName);
   return engine;

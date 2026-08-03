@@ -15,7 +15,7 @@ test("engine binds, checks, persists, and explicitly applies a patch", async () 
     const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
   };
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   try {
     run("init", "-q");
     run("config", "user.email", "test@example.invalid");

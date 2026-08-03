@@ -1,7 +1,18 @@
-import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { homedir, hostname } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   canonicalize,
   DEFAULT_SYSTEM_PROMPT,
@@ -14,14 +25,102 @@ import {
 import type { SessionEvent, SessionState } from "@webilot/domain";
 const ZERO = "0".repeat(64);
 type ChainedEvent = SessionEvent & { eventHash: string };
+
+/**
+ * Where every project's sessions live. `WEBILOT_HOME` overrides it — a relative value is resolved
+ * against the process working directory so a test or a wrapper script can point it anywhere.
+ */
+export function webilotHome(): string {
+  const supplied = process.env.WEBILOT_HOME;
+  if (supplied) return isAbsolute(supplied) ? supplied : resolve(supplied);
+  return join(homedir(), ".webilot");
+}
+
+/**
+ * The directory name a repository gets under `projects/`, in the shape Claude Code and Codex use:
+ * the absolute path with every run of non-alphanumerics folded to a single dash, so the operator
+ * can read the listing and find their own repository in it.
+ *
+ * Two different paths can in principle fold to the same name. That is why the name alone never
+ * decides which sessions belong to a repository: `summaries()` keeps only the sessions whose own
+ * persisted `repositoryRoot` is this root.
+ */
+export function projectSlug(root: string): string {
+  const folded = root.replace(/[^A-Za-z0-9]+/g, "-").replace(/-+$/, "");
+  return folded || "root";
+}
+
 export class SessionStore implements SessionStorePort {
+  /** `<home>/projects/<slug>/`. Holds `project.json` beside `sessions/`. */
+  readonly projectDir: string;
   readonly base: string;
+  /** The in-repository layout used before sessions moved into the home directory. */
+  readonly legacyBase: string;
   private readonly locks = new Set<string>();
-  constructor(readonly root: string) {
-    this.base = join(root, ".webilot", "sessions");
+  constructor(
+    readonly root: string,
+    home: string = webilotHome(),
+  ) {
+    this.projectDir = join(home, "projects", projectSlug(root));
+    this.base = join(this.projectDir, "sessions");
+    this.legacyBase = join(root, ".webilot", "sessions");
   }
   dir(id: string): string {
     return join(this.base, id);
+  }
+  /**
+   * Records which repository this project directory belongs to. Written on every mkdir of a
+   * session directory rather than once, because the operator may delete the project directory
+   * between runs and the marker is what makes an otherwise opaque slug legible.
+   */
+  private async markProject(): Promise<void> {
+    await mkdir(this.projectDir, { recursive: true });
+    await writeFile(
+      join(this.projectDir, "project.json"),
+      `${JSON.stringify({ repositoryRoot: this.root, slug: projectSlug(this.root) }, null, 2)}\n`,
+    );
+  }
+  /**
+   * Moves session directories written by an older Webilot out of the repository. A session whose
+   * identifier already exists under the new base is left where it is rather than merged: the
+   * operator is told, and nothing they might still be holding a lock on is overwritten.
+   */
+  async migrateLegacySessions(): Promise<string[]> {
+    let names: string[];
+    try {
+      names = await readdir(this.legacyBase);
+    } catch {
+      return [];
+    }
+    if (!names.length) return [];
+    const moved: string[] = [];
+    await this.markProject();
+    await mkdir(this.base, { recursive: true });
+    for (const name of names) {
+      const from = join(this.legacyBase, name);
+      const to = this.dir(name);
+      try {
+        await readdir(to);
+        continue;
+      } catch {
+        /* the destination does not exist, which is the only case that may be moved */
+      }
+      try {
+        await rename(from, to);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+        // A different filesystem cannot be renamed across. Copy first, and only remove the
+        // original once the copy is complete, so an interrupted migration loses nothing.
+        await cp(from, to, { recursive: true });
+        await rm(from, { recursive: true, force: true });
+      }
+      moved.push(name);
+    }
+    // Only the now-empty scaffolding is removed; rmdir refuses a directory that still holds
+    // anything, so nothing the operator kept under .webilot is taken with it.
+    await rmdir(this.legacyBase).catch(() => undefined);
+    await rmdir(join(this.root, ".webilot")).catch(() => undefined);
+    return moved;
   }
   private plain(name: string): string {
     if (!name || name.includes("..") || /[/\\\0]/.test(name))
@@ -39,6 +138,9 @@ export class SessionStore implements SessionStorePort {
     for (const sessionId of names) {
       try {
         const state = await this.load(sessionId, false);
+        // The slug is a readable name, not an identity. A session that records a different
+        // repository root is another repository's, whatever directory it was found in.
+        if (state.repositoryRoot !== this.root) continue;
         out.push({ sessionId, state, ...(state.name ? { name: state.name } : {}) });
       } catch (e) {
         out.push({ sessionId, loadError: (e as Error).message });
@@ -75,6 +177,7 @@ export class SessionStore implements SessionStorePort {
       lastEventHash: ZERO,
       ...(name ? { name } : {}),
     };
+    await this.markProject();
     await mkdir(join(this.dir(id), "turns"), { recursive: true });
     await this.acquire(id);
     await this.commit(state, {
@@ -92,8 +195,11 @@ export class SessionStore implements SessionStorePort {
       await writeFile(
         join(path, "owner.json"),
         JSON.stringify({
+          // The kernel's answer rather than an environment variable: HOSTNAME is a shell
+          // convenience that is usually not exported, and a lock that cannot name its host
+          // cannot be told apart from one held on another machine.
           pid: process.pid,
-          hostname: process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? "unknown",
+          hostname: hostname(),
           at: new Date().toISOString(),
         }),
       );

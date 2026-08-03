@@ -39,7 +39,7 @@ export async function fixture(
   for (const [name, content] of Object.entries(files)) await writeFile(join(root, name), content);
   git("add", "-A");
   git("commit", "-qm", "initial");
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   const engine = new Engine(root, store, repository, fileContext, {
     maxOutputTokens: 1000,
     ...options,

@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionStore } from "../packages/infra/src/session-store.js";
+import { projectSlug, SessionStore } from "../packages/infra/src/session-store.js";
 import { existsSync } from "node:fs";
 import { DEFAULT_SYSTEM_PROMPT } from "../packages/core/src/templates.js";
 test("event chain and projection verify, tampering fails", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   try {
     const state = await store.create("one");
     await store.commit(state, { type: "task_changed" });
@@ -26,7 +26,7 @@ test("event chain and projection verify, tampering fails", async () => {
 
 test("a projection predating skill support loads with no skills selected", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   try {
     const state = await store.create("legacy");
     await store.release();
@@ -46,7 +46,7 @@ test("a projection predating skill support loads with no skills selected", async
 
 test("a projection predating system prompts loads the thin default and rejects malformed data", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   try {
     const state = await store.create("legacy");
     await store.release();
@@ -65,7 +65,7 @@ test("a projection predating system prompts loads the thin default and rejects m
 
 test("a projection predating open turns loads with the documented defaults", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
-  const store = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
   try {
     const state = await store.create("legacy");
     await store.release();
@@ -104,8 +104,8 @@ test("a projection predating open turns loads with the documented defaults", asy
 
 test("a live single-writer lock is diagnosable and never stolen", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
-  const store = new SessionStore(root);
-  const other = new SessionStore(root);
+  const store = new SessionStore(root, join(root, ".webilot-home"));
+  const other = new SessionStore(root, join(root, ".webilot-home"));
   try {
     const state = await store.create("locked");
     await assert.rejects(other.acquire(state.sessionId), /Session is locked by .*"pid"/);
@@ -118,6 +118,70 @@ test("a live single-writer lock is diagnosable and never stolen", async () => {
   } finally {
     await store.release();
     await other.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("sessions live under the operator's home directory, not in the repository", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  const home = join(root, ".webilot-home");
+  const store = new SessionStore(root, home);
+  try {
+    const state = await store.create("homed");
+    assert.equal(store.base, join(home, "projects", projectSlug(root), "sessions"));
+    assert.equal(existsSync(join(root, ".webilot")), false);
+    // The project directory names the repository it belongs to, so an opaque slug stays legible.
+    const marker = JSON.parse(
+      await readFile(join(home, "projects", projectSlug(root), "project.json"), "utf8"),
+    ) as { repositoryRoot: string };
+    assert.equal(marker.repositoryRoot, root);
+    assert.deepEqual(
+      (await store.summaries()).map((s) => s.sessionId),
+      [state.sessionId],
+    );
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a session recorded against another repository is not listed for this one", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  const home = join(root, ".webilot-home");
+  const store = new SessionStore(root, home);
+  try {
+    const state = await store.create("foreign");
+    await store.release();
+    const path = join(store.dir(state.sessionId), "state.json");
+    const projection = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeFile(path, JSON.stringify({ ...projection, repositoryRoot: "/elsewhere" }, null, 2));
+    assert.deepEqual(await store.summaries(), []);
+  } finally {
+    await store.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("sessions written into the repository by an older Webilot are moved out on startup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  const home = join(root, ".webilot-home");
+  const legacy = new SessionStore(root, home);
+  try {
+    // Write a session where the old layout kept it, then migrate as a fresh process would.
+    const state = await legacy.create("carried");
+    await legacy.release();
+    await mkdir(join(root, ".webilot", "sessions"), { recursive: true });
+    await rename(legacy.dir(state.sessionId), join(root, ".webilot", "sessions", state.sessionId));
+    await rm(home, { recursive: true, force: true });
+
+    const store = new SessionStore(root, home);
+    assert.deepEqual(await store.migrateLegacySessions(), [state.sessionId]);
+    assert.equal((await store.load(state.sessionId)).name, "carried");
+    // The scaffolding it left behind is gone, so a second run finds nothing to move.
+    assert.equal(existsSync(join(root, ".webilot")), false);
+    assert.deepEqual(await store.migrateLegacySessions(), []);
+  } finally {
+    await legacy.release();
     await rm(root, { recursive: true, force: true });
   }
 });

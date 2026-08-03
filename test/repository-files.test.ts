@@ -80,7 +80,7 @@ test("repository inventory honors ignore rules and mandatory generated directori
       "src/main.ts",
       "visible.txt",
     ]);
-    const store = new SessionStore(root);
+    const store = new SessionStore(root, join(root, ".webilot-home"));
     const engine = new Engine(root, store, gitRepository, fileContext);
     await engine.open();
     await engine.addSelection({ path: "tracked-ignore.txt" });

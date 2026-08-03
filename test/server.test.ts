@@ -2,15 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../packages/server/src/server.js";
+import { SessionStore } from "../packages/infra/src/session-store.js";
 
 // The command allowlist is read from the user configuration directory. Pointing at an absent
 // one keeps a developer's real allowlist out of what these tests observe.
 process.env.XDG_CONFIG_HOME = join(tmpdir(), "webilot-absent-config");
+// Sessions live under the operator's home directory. Each test repository is its own temporary
+// path and therefore its own project, so one shared test home keeps them apart anyway.
+process.env.WEBILOT_HOME = join(tmpdir(), "webilot-test-home");
 
 const TOKEN = "t".repeat(43);
 
@@ -90,7 +94,7 @@ test("a session lock is taken only on demand and released by shutdown", async ()
   const root = await repository();
   const server = await createServer({ repository: root, port: 0, token: TOKEN });
   const base = `http://127.0.0.1:${server.port}`;
-  const sessions = join(server.engine.root, ".webilot", "sessions");
+  const sessions = new SessionStore(server.engine.root).base;
   try {
     // Booting creates no session, so a restarted server neither litters nor locks.
     assert.deepEqual(await readdir(sessions).catch(() => []), []);

@@ -10,6 +10,10 @@ import { parseSelection } from "../packages/core/src/context.js";
 import { isMainModule, main, parseArguments } from "../packages/cli/src/bin.js";
 import { createWebilot } from "../packages/infra/src/webilot.js";
 
+// These run the real composition root, which stores sessions under the operator's home
+// directory. Without this the suite would write into the developer's own ~/.webilot.
+process.env.WEBILOT_HOME = join(tmpdir(), "webilot-test-home");
+
 function collector(): { stream: Writable; text: () => string } {
   const chunks: string[] = [];
   return {
