@@ -31,6 +31,11 @@ export const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
+  // Nothing this server serves may be written to the browser's disk cache. Snapshots, session
+  // listings, and turn artifacts carry repository source and the operator's own prose, and they
+  // would otherwise outlive the process that minted the token guarding them. It also means a
+  // reload always sees the console this process is actually serving rather than an earlier one.
+  "cache-control": "no-store",
 };
 
 export interface GuardOptions {
