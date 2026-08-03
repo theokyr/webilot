@@ -233,7 +233,6 @@ function banner(kind: string, title: string, ...rest: (Node | string | null)[]):
 }
 
 function renderTray(): void {
-  const state = snapshot();
   const failure = ui.error;
   const wait = retryIn();
   mount(
