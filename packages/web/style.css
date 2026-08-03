@@ -17,7 +17,15 @@
 
    ── CLASS VOCABULARY ──────────────────────────────────────────────────────────────────────
    SHELL (owned by main.ts; region ids are the view mount points)
-     .app .topbar .topbar-row .busy-bar .tray .rail .main .inspector .inspector-body .dock
+     .app .topbar .topbar-row .topbar-title .busy-bar .tray .chat
+     .sidebar .sidebar-head .sidebar-body .sidebar-actions .sidebar-foot
+     .chat-list .chat-item .chat-item-main .chat-item-title .chat-item-preview .chat-item-time
+     .chat-item-lock  (.is-current .is-disabled)
+     .drawer .drawer-head .drawer-close .drawer-body   (.app[data-drawer="open|closed"])
+     .composer .composer-head .composer-main .composer-foot .composer-chips .composer-chips-empty
+     .composer-box .composer-input .composer-plus .composer-plus-wrap .composer-send
+     .composer-actions .composer-idle .composer-reply .composer-reply-head .composer-paste
+     .composer-feedback   .menu-host .menu .menu-item .menu-item-label .menu-item-detail .menu-sep
      .modal-host .backdrop .modal  .fatal  .brand .brand-mark .brand-name
      .source-browser .source-browser-title .source-browser-grid .source-browser-files
      .source-tree-pane .source-tree .source-tree-group .source-tree-item .source-tree-row
@@ -25,9 +33,9 @@
      .source-tree-name .source-tree-limit .source-browser-state .source-viewer-pane
      .source-browser-placeholder .source-viewer-head .source-regions .source-draft .source-code
      .source-line .source-line-number .source-line-code .source-eof .source-preview-note
-     .rail-section .rail-title .rail-actions .rail-list  .lock .lock-owner .lock-hint
-     #rail-sessions #rail-turns #timeline #panel-prompt #panel-patch #panel-asks #panel-events
-     #panel-handoff #dock #modal #tray #topbar #busy
+     .lock .lock-owner .lock-hint
+     #sidebar-sessions #timeline #composer #drawer #panel-prompt #panel-patch #panel-asks
+     #panel-turns #panel-events #panel-handoff #modal #tray #topbar #busy #app
    FLOW / TEXT
      .stack .stack-tight .row .row-tight .row.right .spacer .grow .divider .panel .scroll
      .h1 .h2 .h3 .label .muted .dim .strong .hint .mono .num .path .digest .code .pre .kbd
@@ -63,7 +71,6 @@
      .ask .ask-head .ask-kind .ask-display .ask-actions (.is-pending .is-granted .is-refused
            .is-answered)   .argv .argv-item .argv-index .argv-value
      .gate .gate-head .gate-list .gate-destination .gate-warn
-     .dock-row .dock-paste .dock-sep
    STATE MODIFIERS  .is-active .is-selected .is-disabled .is-collapsed .is-stale .is-warn
                     .is-over .is-nowrap .is-live .is-connecting .is-retrying .is-offline
 
@@ -84,16 +91,16 @@
      tokens(n): string  bytes(n): string  ago(at: string|number, now?): string
      clock(at: string|number): string
    ./state.js
-     type Panel = "prompt"|"patch"|"asks"|"events"|"handoff"
+     type Panel = "prompt"|"patch"|"asks"|"turns"|"events"|"handoff"
      type Connection = "connecting"|"live"|"retrying"|"offline"
      interface Failure { code: ErrorCode; message: string; status: number; rev?: number }
-     const ui: UiState { panel selectedTurn pasteBuffer expandedFiles error notice connection
-                         contactedAt busy }
+     const ui: UiState { panel drawerOpen selectedTurn pasteBuffer draft expandedFiles error
+                         notice connection contactedAt busy }
      snapshot(): Snapshot|null   rev(): number   health(): Health|null
      events(): readonly SessionEvent[]
      subscribe(listener: () => void): void       notify(): void
      applySnapshot(next): boolean  resetRev()  setHealth(h)  setEvents(list)  pushEvent(e)
-     markContact()  setConnection(c)  setPanel(p)  setUi(patch: Partial<UiState>)
+     markContact()  setConnection(c)  setPanel(p)  setDrawer(open)  setUi(patch: Partial<UiState>)
      setError(cause: unknown)  clearError()  setNotice(msg: string|null)
      beginWork()  endWork()
    ./api.js
@@ -140,8 +147,10 @@
   --r3: 10px;
   --r-pill: 999px;
 
-  --rail-w: 264px;
-  --inspector-w: 380px;
+  --sidebar-w: 260px;
+  --drawer-w: 400px;
+  /* Roughly the measure Claude and ChatGPT settled on: long prose stays readable. */
+  --chat-w: 780px;
 
   /* Near-neutral with a slight cool cast. Nothing here is #000 or #fff. */
   --bg: #0e1218;
@@ -297,17 +306,49 @@ body {
 }
 
 /* ── shell ─────────────────────────────────────────────────────────────────────────────── */
+
+/*
+ * Two columns: the chat list, and everything about the open chat. The detail drawer is a third
+ * column only while it is open, so the conversation is never covered by it.
+ */
 .app {
   display: grid;
   grid-template-areas:
-    "topbar topbar topbar"
-    "tray   tray   tray"
-    "rail   main   inspector"
-    "dock   dock   dock";
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--inspector-w);
+    "sidebar topbar"
+    "sidebar tray"
+    "sidebar main"
+    "sidebar composer";
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
+}
+
+.app[data-drawer="open"] {
+  padding-right: var(--drawer-w);
+}
+
+@media (width <= 900px) {
+  .app {
+    grid-template-areas:
+      "topbar"
+      "tray"
+      "main"
+      "composer";
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app[data-drawer="open"] {
+    padding-right: 0;
+  }
+
+  .sidebar {
+    display: none;
+  }
+
+  .drawer {
+    width: 100%;
+  }
 }
 
 .topbar {
@@ -364,40 +405,389 @@ body {
   display: none;
 }
 
-.rail {
-  display: flex;
-  flex-direction: column;
-  grid-area: rail;
-  gap: var(--s5);
-  padding: var(--s4);
+/* ── chat list ─────────────────────────────────────────────────────────────────────────── */
+.sidebar {
+  display: grid;
+  grid-area: sidebar;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--bg-deep);
 }
 
-.main {
-  grid-area: main;
-  padding: var(--s5) var(--s6);
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 var(--s4);
+  border-bottom: 1px solid var(--line);
 }
 
-.inspector {
+.sidebar-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  padding: var(--s3);
+}
+
+.sidebar-actions .btn-block {
+  justify-content: center;
+  width: 100%;
+}
+
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: auto;
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+
+.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-item {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r2);
+}
+
+.chat-item.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.chat-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--r2);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-item-main:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.chat-item-main:disabled {
+  cursor: default;
+}
+
+.chat-item-title {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-weight: 600;
+}
+
+.chat-item-lock {
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
+.chat-item-preview {
+  color: var(--ink-3);
+  font-size: var(--t-sm);
+}
+
+.chat-item-time {
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
+/* ── conversation ──────────────────────────────────────────────────────────────────────── */
+.chat {
+  grid-area: main;
+  padding: var(--s6) var(--s5) var(--s5);
+}
+
+.chat > .timeline {
+  margin: 0 auto;
+  max-width: var(--chat-w);
+}
+
+/* ── composer ──────────────────────────────────────────────────────────────────────────── */
+.composer {
+  display: flex;
+  flex-direction: column;
+  grid-area: composer;
+  gap: var(--s2);
+  padding: var(--s3) var(--s5) var(--s4);
+}
+
+.composer > * {
+  margin: 0 auto;
+  width: 100%;
+  max-width: var(--chat-w);
+}
+
+.composer-head:empty,
+.composer-foot:empty {
+  display: none;
+}
+
+.composer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.composer-chips {
+  display: flex;
+  flex: 1;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.composer-chips-empty {
+  flex: 1;
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
+.composer-box {
   display: grid;
-  grid-area: inspector;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--s2);
+  padding: var(--s2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
+}
+
+.composer-box:focus-within {
+  border-color: var(--accent);
+}
+
+/*
+ * Two classes deep on purpose: the shared `.textarea` rule is declared later in this file, and
+ * the box the operator types into has to lose its own frame to the one drawn around the whole
+ * composer.
+ */
+.composer-box .composer-input {
+  min-height: 34px;
+  max-height: 260px;
+  padding: var(--s2) 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  /* Prose, not an artifact: the shared textarea rule is monospace and does not wrap. */
+  font-family: var(--font-ui);
+  font-size: var(--t-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
+.composer-box .composer-input:focus {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+.composer-plus,
+.composer-send {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--t-lg);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-plus:hover,
+.composer-send:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.composer-send {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.composer-send:hover {
+  border-color: transparent;
+  color: var(--accent-ink);
+  filter: brightness(1.08);
+}
+
+.composer-plus-wrap {
+  position: relative;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+
+.composer-idle {
+  padding: var(--s4);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r3);
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.composer-reply {
+  padding: var(--s3);
+  border: 1px solid var(--accent);
+  border-radius: var(--r3);
+  background: var(--surface);
+}
+
+.composer-reply-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s2);
+}
+
+.composer-reply .composer-paste {
+  min-height: 84px;
+  max-height: 200px;
+  font-family: var(--font-mono);
+  font-size: var(--t-sm);
+  resize: none;
+}
+
+.composer-feedback:empty {
+  display: none;
+}
+
+.composer-foot {
+  color: var(--ink-3);
+}
+
+/* ── the ＋ menu ───────────────────────────────────────────────────────────────────────── */
+.menu-host {
+  position: absolute;
+  bottom: calc(100% + var(--s2));
+  left: 0;
+  z-index: 40;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  padding: var(--s1);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r3);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 32%);
+}
+
+.menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--s2) var(--s3);
+  border: 0;
+  border-radius: var(--r2);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--surface-2);
+}
+
+.menu-item-label {
+  font-weight: 600;
+}
+
+.menu-item-detail {
+  color: var(--ink-3);
+  font-size: var(--t-xs);
+}
+
+.menu-sep {
+  margin: var(--s1) 0;
+  border-top: 1px solid var(--line);
+}
+
+/* ── detail drawer ─────────────────────────────────────────────────────────────────────── */
+.drawer {
+  display: grid;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
   grid-template-rows: auto minmax(0, 1fr);
+  width: var(--drawer-w);
   min-height: 0;
   border-left: 1px solid var(--line);
   background: var(--bg-deep);
+  box-shadow: -12px 0 32px rgb(0 0 0 / 22%);
 }
 
-.inspector-body {
+.drawer[hidden] {
+  display: none;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawer-head .tabs {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.drawer-close {
+  padding: 0 var(--s4);
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font-size: var(--t-md);
+  cursor: pointer;
+}
+
+.drawer-close:hover {
+  color: var(--ink);
+}
+
+.drawer-body {
   padding: var(--s4);
 }
 
-.dock {
-  grid-area: dock;
-  padding: var(--s3) var(--s4);
-  border-top: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 -8px 24px rgb(0 0 0 / 18%);
+.topbar-title {
+  min-width: 0;
+  font-weight: 600;
 }
 
 .scroll {
@@ -425,33 +815,6 @@ body {
   color: var(--accent);
 }
 
-.rail-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s3);
-}
-
-.rail-title {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: var(--t-xs);
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
-.rail-actions {
-  gap: var(--s2);
-}
-
-/* Bounded, so a long session directory never pushes the open-turn rail off the screen. */
-.rail-list {
-  min-height: 0;
-  max-height: 38vh;
-  overflow: auto;
-  padding-right: 2px;
-}
-
 .lock {
   display: flex;
   flex-direction: column;
@@ -465,11 +828,6 @@ body {
 
 .lock-owner {
   color: var(--stale);
-  font-size: var(--t-xs);
-}
-
-.lock-hint {
-  color: var(--ink-3);
   font-size: var(--t-xs);
 }
 
@@ -2154,95 +2512,17 @@ button.chip:hover {
   color: var(--warn);
 }
 
-.dock-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-}
-
-.dock-paste {
-  flex: 1 1 auto;
-  min-height: 34px;
-  max-height: 160px;
-}
-
-.dock-sep {
-  align-self: stretch;
-  width: 1px;
-  background: var(--line);
-}
-
 /* ── responsive ────────────────────────────────────────────────────────────────────────── */
 @media (width <= 1180px) {
   :root {
-    --rail-w: 224px;
-    --inspector-w: 336px;
+    --sidebar-w: 224px;
+    --drawer-w: 344px;
   }
 
-  .main {
-    padding: var(--s4);
-  }
-}
-
-@media (width <= 1000px) {
-  .app {
-    grid-template-areas:
-      "topbar topbar"
-      "tray   tray"
-      "rail   main"
-      "rail   inspector"
-      "dock   dock";
-    grid-template-columns: var(--rail-w) minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1.1fr) minmax(0, 0.9fr) auto;
-  }
-
-  .inspector {
-    border-top: 1px solid var(--line);
-    border-left: 0;
-  }
-}
-
-@media (width <= 860px) {
-  body {
-    overflow: auto;
-  }
-
-  .app {
-    grid-template-areas:
-      "topbar"
-      "tray"
-      "rail"
-      "main"
-      "inspector"
-      "dock";
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    height: auto;
-    min-height: 100dvh;
-  }
-
-  .rail {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .inspector {
-    display: block;
-  }
-
-  .scroll,
-  .rail-list {
-    max-height: none;
-    overflow: visible;
-  }
-
-  .dock {
-    position: sticky;
-    bottom: 0;
-  }
-
-  .timeline {
-    max-width: none;
+  .chat,
+  .composer {
+    padding-right: var(--s4);
+    padding-left: var(--s4);
   }
 }
 

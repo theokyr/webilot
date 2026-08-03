@@ -384,7 +384,7 @@ export function mount(host: HTMLElement): void {
       panelKey = key;
       return replace(
         host,
-        empty("No session is open", "Create or resume a session in the left rail."),
+        empty("No session is open", "Pick one on the left, or start a new chat."),
       );
     }
     if (
@@ -466,8 +466,8 @@ export function mount(host: HTMLElement): void {
           : el("div", { class: "skeleton" }),
       ),
       section(
-        "Task",
-        "Leaving the box saves it; Revert discards instead. Saving a task also clears any carried continuation, so a partial reply written for an abandoned task cannot ride into the next request.",
+        "Message",
+        "What the next message will ask for. The composer writes this when you send; editing it here is for a long task you would rather not retype. Saving it also clears any carried continuation, so a partial reply written for an abandoned task cannot ride into the next message.",
         el(
           "div",
           { class: "row row-tight" },

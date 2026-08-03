@@ -19,7 +19,7 @@ import {
   tokens,
   type Child,
 } from "../dom.js";
-import { clearError, setNotice, snapshot, subscribe, ui } from "../state.js";
+import { clearError, setNotice, snapshot, subscribe } from "../state.js";
 
 /**
  * The manual bridge to the web chat: the only place where bytes leave this machine and the only
@@ -41,15 +41,11 @@ const STAGES = ["frame", "json", "binding", "budget", "schema", "policy", "git"]
 const say = (cause: unknown): string =>
   cause instanceof ApiFailure ? cause.message : String(cause);
 
-// Built once in mount() and never rebuilt: a repaint that replaced the paste box would drop the
-// operator's focus, their caret, and the text a rejection is telling them to correct.
-let controls: HTMLElement;
+// Built once in mount() and never rebuilt: a repaint that replaced the refusal surface would
+// drop focus out of the text a rejection is telling the operator to correct.
 let feedback: HTMLElement;
-let pasteBox: HTMLTextAreaElement;
-let accepter: HTMLButtonElement;
 
 let rejection: Rejection | null = null;
-let controlsKey = "";
 let feedbackKey = "";
 let objectUrl = "";
 
@@ -200,7 +196,7 @@ async function confirmBuild(box: HTMLElement, close: () => void): Promise<void> 
     el(
       "div",
       { class: "gate-head" },
-      el("h2", { class: "h3" }, `Turn ${built.turnId} is open`),
+      el("h2", { class: "h3" }, "Ready to paste into your chat"),
       el("span", { class: "pill pill-info num" }, bytes(built.bytes)),
       el("span", { class: "digest select-all" }, built.requestDigest.slice(0, 16)),
     ),
@@ -214,7 +210,7 @@ async function confirmBuild(box: HTMLElement, close: () => void): Promise<void> 
         el(
           "p",
           { class: "hint" },
-          "This turn stays open until a reply binds to it. Re-copying it later allocates nothing, but it passes this same gate again.",
+          `Message ${built.turnId} stays open until a reply comes back for it. Copying it again costs nothing, and passes this same gate.`,
         ),
       ),
     ),
@@ -237,7 +233,7 @@ async function fillGate(box: HTMLElement, close: () => void): Promise<void> {
     el(
       "div",
       { class: "gate-head" },
-      el("h2", { class: "h3" }, `Disclose request ${preview.turnId}`),
+      el("h2", { class: "h3" }, "Send this to your web chat"),
       el("span", { class: "pill pill-info num" }, bytes(preview.bytes)),
       el("span", { class: "pill pill-muted num" }, `${tokens(preview.estimatedTokens)} tok`),
       armed ? el("span", { class: "badge badge-stale" }, "handoff armed") : null,
@@ -283,7 +279,7 @@ async function fillGate(box: HTMLElement, close: () => void): Promise<void> {
       el(
         "button",
         { class: "btn btn-primary", type: "button", onClick: () => void confirmBuild(box, close) },
-        `Build ${preview.turnId} and copy`,
+        "Copy and send",
       ),
     ),
   );
@@ -442,30 +438,33 @@ const openGate = (fill: (box: HTMLElement, close: () => void) => Promise<void>):
     return box;
   });
 
-/** The one gate in front of re-disclosing an open turn. The rail and the timeline both call it. */
+/** The one gate in front of re-disclosing an open turn. Every caller goes through it. */
 export const copyGate = (turnId: string): void =>
   openGate((box, close) => fillCopyGate(turnId, box, close));
 
-async function accept(): Promise<void> {
-  const raw = pasteBox.value;
-  if (!raw || !snapshot()?.hasSession) return;
+/** The one gate in front of building and disclosing a new turn. */
+export const buildGate = (): void => openGate(fillGate);
+
+/**
+ * Submits a pasted candidate. Returns whether it was accepted, so the caller can decide what to
+ * do with the operator's text; on a refusal it is theirs to keep, because the turn stays open and
+ * a correction binds to it without rebuilding anything.
+ */
+export async function acceptRaw(raw: string): Promise<boolean> {
+  if (!raw || !snapshot()?.hasSession) return false;
   clearError();
   rejection = null;
   renderFeedback();
   try {
     // Byte-exact: no trim, no CRLF normalization, no re-serialization anywhere on this path.
     const result = await post<ReceiveResult>("/api/response/receive", { raw });
-    pasteBox.value = "";
-    ui.pasteBuffer = "";
-    accepter.disabled = true;
     setNotice(
-      `Turn ${result.turnId} accepted as ${result.status}${
-        result.resolvedStale ? " — this answered an older turn than the newest one open" : ""
-      }.`,
+      result.resolvedStale
+        ? "Reply accepted — it answered an older message than the last one you sent."
+        : "Reply accepted.",
     );
+    return true;
   } catch (cause) {
-    // The text stays in the box, and the turn stays open, so a correction can be pasted against
-    // the same turn without rebuilding anything.
     const message = say(cause);
     const envelope = cause instanceof ApiFailure ? cause.rejection : undefined;
     rejection = { message, ...(envelope ? { envelope } : {}) };
@@ -473,6 +472,7 @@ async function accept(): Promise<void> {
     // The refusal is the one moment the notice is wanted, so it goes to the clipboard with it.
     // Nothing is transmitted: pasting it back is still the operator's gesture.
     if (envelope && envelope.stage !== "harness") await handBack(true);
+    return false;
   }
 }
 
@@ -584,124 +584,19 @@ function renderFeedback(): void {
     el(
       "p",
       { class: "hint" },
-      "Your text is untouched above and the turn is still open. The raw bytes were kept in inbox/ either way.",
+      "Your text is untouched and the message is still open. The raw bytes were kept in inbox/ either way.",
     ),
   );
 }
 
-function renderControls(): void {
-  const state = snapshot();
-  const open = state?.openTurns ?? [];
-  const next = String(state?.nextTurn ?? 0).padStart(4, "0");
-  const ready = Boolean(state?.hasSession && state.task.trim());
-  const key = JSON.stringify([ready, next, open]);
-  if (key === controlsKey) return;
-  controlsKey = key;
-  render(
-    controls,
-    el(
-      "button",
-      {
-        class: "btn btn-primary",
-        type: "button",
-        disabled: !ready,
-        title: open.length
-          ? `Allocates turn ${next} and leaves ${open.map((t) => t.turnId).join(", ")} open.`
-          : `Allocates turn ${next}.`,
-        onClick: () => openGate(fillGate),
-      },
-      `Build ${next}`,
-    ),
-    open.length
-      ? el(
-          "span",
-          { class: "dim num" },
-          open.length === 1 ? "keeps 1 turn open" : `keeps ${open.length} turns open`,
-        )
-      : null,
-    ...open.map((turn) =>
-      el(
-        "button",
-        {
-          class: "btn btn-sm",
-          type: "button",
-          title: `Re-disclose the persisted request for ${turn.turnId}. No turn is allocated.`,
-          onClick: () => copyGate(turn.turnId),
-        },
-        `⧉ ${turn.turnId}${turn.destination ? ` · ${turn.destination}` : ""}`,
-      ),
-    ),
-  );
-}
-
-async function readClipboard(): Promise<void> {
-  try {
-    const raw = await navigator.clipboard.readText();
-    pasteBox.value = raw;
-    ui.pasteBuffer = raw;
-    accepter.disabled = raw === "";
-    pasteBox.focus();
-  } catch {
-    setNotice("The browser refused to read the clipboard. Paste into the box with Ctrl/⌘+V.");
-  }
-}
-
+/**
+ * The refusal surface. It is mounted by the composer, immediately under the box the operator
+ * pasted into, because everything it says is about that text.
+ */
 export function mount(host: HTMLElement): void {
-  controls = el("div", { class: "row row-tight" });
   feedback = el("div", { class: "stack stack-tight" });
-  pasteBox = el("textarea", {
-    class: "textarea dock-paste",
-    placeholder: "Paste the model's raw JSON or fenced json reply — Ctrl/⌘+Enter accepts it",
-    spellcheck: false,
-    autocomplete: "off",
-    onInput: () => {
-      ui.pasteBuffer = pasteBox.value;
-      accepter.disabled = pasteBox.value === "";
-    },
-    // Plain text at the exact bytes the operator copied, so no rich-text coercion can reach the
-    // buffer that is posted: the raw artifact must be what they actually pasted.
-    onPaste: (event) => {
-      const raw = event.clipboardData?.getData("text/plain");
-      if (raw === undefined) return;
-      event.preventDefault();
-      pasteBox.setRangeText(raw, pasteBox.selectionStart, pasteBox.selectionEnd, "end");
-      ui.pasteBuffer = pasteBox.value;
-      accepter.disabled = false;
-    },
-    onKeyDown: (event) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void accept();
-    },
-  });
-  accepter = el(
-    "button",
-    { class: "btn btn-primary", type: "button", disabled: true, onClick: () => void accept() },
-    "Accept",
-  );
-  pasteBox.value = ui.pasteBuffer;
-  accepter.disabled = pasteBox.value === "";
-  render(
-    host,
-    el(
-      "div",
-      { class: "dock-row" },
-      controls,
-      el("div", { class: "dock-sep" }),
-      pasteBox,
-      el(
-        "div",
-        { class: "row row-tight" },
-        el(
-          "button",
-          { class: "btn btn-sm", type: "button", onClick: () => void readClipboard() },
-          "⇤ Read clipboard",
-        ),
-        accepter,
-      ),
-    ),
-    feedback,
-  );
+  render(host, feedback);
   subscribe(() => {
-    renderControls();
     // A refusal outlives this page: the harness holds it until its turn resolves, so a reload
     // still shows what was refused and still offers the notice.
     const stored = snapshot()?.rejection;
@@ -712,5 +607,4 @@ export function mount(host: HTMLElement): void {
     else if (rejection?.envelope && !stored) rejection = null;
     renderFeedback();
   });
-  renderControls();
 }

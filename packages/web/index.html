@@ -14,8 +14,8 @@
     <script type="module" src="/app/main.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#timeline">Skip to timeline</a>
-    <h1 class="sr-only">Webilot engineering console</h1>
+    <a class="skip-link" href="#composer-input">Skip to the message box</a>
+    <h1 class="sr-only">Webilot</h1>
     <noscript>
       <div class="fatal">
         <h1 class="h2">Webilot needs JavaScript</h1>
@@ -26,7 +26,17 @@
       </div>
     </noscript>
 
-    <div class="app">
+    <div class="app" id="app" data-drawer="closed">
+      <aside class="sidebar" id="sidebar" aria-label="Chats">
+        <div class="sidebar-head">
+          <span class="brand">
+            <span class="brand-mark">◆</span>
+            <span class="brand-name">webilot</span>
+          </span>
+        </div>
+        <div class="sidebar-body scroll" id="sidebar-sessions"></div>
+      </aside>
+
       <header class="topbar">
         <div class="topbar-row" id="topbar"></div>
         <div class="busy-bar" id="busy" hidden></div>
@@ -34,83 +44,91 @@
 
       <div class="tray" id="tray"></div>
 
-      <aside class="rail scroll" aria-label="Sessions and open turns">
-        <section class="rail-section">
-          <h2 class="rail-title">Sessions</h2>
-          <div id="rail-sessions"></div>
-        </section>
-        <section class="rail-section">
-          <h2 class="rail-title">Open turns</h2>
-          <div id="rail-turns"></div>
-        </section>
-      </aside>
+      <main class="chat scroll" id="timeline" aria-label="Conversation" tabindex="-1"></main>
 
-      <main class="main scroll" id="timeline" aria-label="Timeline" tabindex="-1"></main>
+      <footer class="composer" id="composer"></footer>
 
-      <section class="inspector" aria-label="Inspector">
-        <nav class="tabs" id="tabs" role="tablist" aria-label="Inspector panels">
-          <button
-            class="tab is-active"
-            type="button"
-            role="tab"
-            id="tab-prompt"
-            data-panel="prompt"
-            aria-controls="panel-prompt"
-            aria-selected="true"
-            tabindex="0"
-          >
-            Prompt
+      <aside class="drawer" id="drawer" aria-label="Details" hidden>
+        <div class="drawer-head">
+          <nav class="tabs" id="tabs" role="tablist" aria-label="Detail panels">
+            <button
+              class="tab is-active"
+              type="button"
+              role="tab"
+              id="tab-prompt"
+              data-panel="prompt"
+              aria-controls="panel-prompt"
+              aria-selected="true"
+              tabindex="0"
+            >
+              Setup
+            </button>
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id="tab-patch"
+              data-panel="patch"
+              aria-controls="panel-patch"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Patch
+            </button>
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id="tab-asks"
+              data-panel="asks"
+              aria-controls="panel-asks"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Asks
+            </button>
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id="tab-turns"
+              data-panel="turns"
+              aria-controls="panel-turns"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Turns
+            </button>
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id="tab-events"
+              data-panel="events"
+              aria-controls="panel-events"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Activity
+            </button>
+            <button
+              class="tab"
+              type="button"
+              role="tab"
+              id="tab-handoff"
+              data-panel="handoff"
+              aria-controls="panel-handoff"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Handoff
+            </button>
+          </nav>
+          <button class="drawer-close" type="button" id="drawer-close" aria-label="Close details">
+            ✕
           </button>
-          <button
-            class="tab"
-            type="button"
-            role="tab"
-            id="tab-patch"
-            data-panel="patch"
-            aria-controls="panel-patch"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            Patch
-          </button>
-          <button
-            class="tab"
-            type="button"
-            role="tab"
-            id="tab-asks"
-            data-panel="asks"
-            aria-controls="panel-asks"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            Asks
-          </button>
-          <button
-            class="tab"
-            type="button"
-            role="tab"
-            id="tab-events"
-            data-panel="events"
-            aria-controls="panel-events"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            Events
-          </button>
-          <button
-            class="tab"
-            type="button"
-            role="tab"
-            id="tab-handoff"
-            data-panel="handoff"
-            aria-controls="panel-handoff"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            Handoff
-          </button>
-        </nav>
-        <div class="inspector-body scroll">
+        </div>
+        <div class="drawer-body scroll">
           <div class="panel" id="panel-prompt" role="tabpanel" aria-labelledby="tab-prompt"></div>
           <div
             class="panel"
@@ -128,6 +146,13 @@
           ></div>
           <div
             class="panel"
+            id="panel-turns"
+            role="tabpanel"
+            aria-labelledby="tab-turns"
+            hidden
+          ></div>
+          <div
+            class="panel"
             id="panel-events"
             role="tabpanel"
             aria-labelledby="tab-events"
@@ -141,11 +166,9 @@
             hidden
           ></div>
         </div>
-      </section>
+      </aside>
 
-      <footer class="dock" id="dock"></footer>
+      <div class="modal-host" id="modal" hidden></div>
     </div>
-
-    <div class="modal-host" id="modal" hidden></div>
   </body>
 </html>

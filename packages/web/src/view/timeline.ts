@@ -32,7 +32,7 @@ import {
 } from "../dom.js";
 import { events, notify, snapshot, subscribe, ui } from "../state.js";
 import { diffStats, renderDiff } from "./diff.js";
-// Re-copying is an outbound disclosure: it goes through the dock's one gate, never straight to
+// Re-copying is an outbound disclosure: it goes through the one shared gate, never straight to
 // the clipboard, and never through a route this module invents for itself.
 import { copyGate } from "./dock.js";
 
@@ -605,7 +605,7 @@ function unanswered(turn: Turn, state: Snapshot, facts: Facts): HTMLElement {
         : facts.expired
           ? "The open-turn cap expired this turn. A reply to it will now be rejected."
           : open
-            ? "Waiting for a reply. Paste one into the dock; it may arrive after a newer turn."
+            ? "Waiting for a reply. Paste one into the composer; it may arrive after a newer message."
             : "No reply was ever bound to this turn.",
     ),
   );
@@ -630,7 +630,7 @@ function body(state: Snapshot): Child {
       ? el("div", { class: "skeleton" })
       : empty(
           "Nothing has been sent yet",
-          "Assemble context in the Prompt panel, then build a request in the dock.",
+          "Attach files with ＋, write what you want done, and send.",
         );
   return records.map((turn) => [
     operatorCard(turn, state, at(turn.turnId)),
@@ -644,7 +644,7 @@ function render(): void {
   if (!host) return;
   const state = snapshot();
   if (!state?.hasSession) {
-    fill(host, empty("No session is open", "Create or resume one in the left rail."));
+    fill(host, empty("No session is open", "Pick one on the left, or start a new chat."));
     return;
   }
   void sync(state);

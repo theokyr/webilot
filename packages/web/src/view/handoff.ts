@@ -107,7 +107,7 @@ function bridge(title: string, json: string, copied: boolean): void {
           "span",
           { class: "banner-body" },
           copied
-            ? "The compaction request is on your clipboard. Paste it into the chat as your next message; its reply comes back through the dock like any other."
+            ? "The compaction request is on your clipboard. Paste it into the chat as your next message; its reply comes back through the composer like any other."
             : "The browser would not write to the clipboard. Select the text below and copy it by hand.",
         ),
       ),
@@ -151,7 +151,7 @@ function compactGate(nextTurn: string): void {
       el(
         "p",
         { class: "hint" },
-        "An ordinary turn: it allocates one, you paste it into the chat, and the reply comes back through the dock. Its request authorizes no path, so a reply to it may not patch anything.",
+        "An ordinary message: you paste it into the chat and the reply comes back through the composer. Its request authorizes no path, so a reply to it may not patch anything.",
       ),
       el(
         "div",
@@ -166,7 +166,7 @@ function compactGate(nextTurn: string): void {
       el(
         "p",
         { class: "hint" },
-        "The template stays on compact afterwards. Set it back in the Prompt panel before you build ordinary work again.",
+        "The answer style stays on compact afterwards. Set it back from the composer’s ＋ menu before you send ordinary work again.",
       ),
       el(
         "div",
@@ -276,7 +276,7 @@ function content(): Child[] {
         "div",
         { class: "empty" },
         el("div", { class: "empty-title" }, "No session is open"),
-        el("div", { class: "empty-hint" }, "Create or resume one in the left rail."),
+        el("div", { class: "empty-hint" }, "Pick one on the left, or start a new chat."),
       ),
     ];
   const armed = state.handoffArmed;

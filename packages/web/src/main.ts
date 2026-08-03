@@ -1,10 +1,10 @@
-import type { Health, LockOwner, SessionListEntry } from "@webilot/server";
+import type { Health } from "@webilot/server";
 import { attempt, getJson, post, setToken } from "./api.js";
-import { ago, clock, el, mount, openModal, qs } from "./dom.js";
+import { ago, el, mount, openModal, qs } from "./dom.js";
 import {
   clearError,
   health,
-  notify,
+  setDrawer,
   setHealth,
   setPanel,
   snapshot,
@@ -20,25 +20,36 @@ export interface ViewModule {
   mount(host: HTMLElement): void;
 }
 
+/**
+ * The shell owns the chrome and nothing else: the chat list, the header, the banners, and which
+ * detail panel the drawer is showing. Every other region loads itself.
+ */
 const VIEWS: ReadonlyArray<readonly [string, string]> = [
-  ["./view/turns.js", "rail-turns"],
+  ["./view/sessions.js", "sidebar-sessions"],
   ["./view/timeline.js", "timeline"],
+  ["./view/composer.js", "composer"],
   ["./view/builder.js", "panel-prompt"],
   ["./view/patch.js", "panel-patch"],
   ["./view/asks.js", "panel-asks"],
+  ["./view/turns.js", "panel-turns"],
   ["./view/events.js", "panel-events"],
   ["./view/handoff.js", "panel-handoff"],
-  ["./view/dock.js", "dock"],
 ];
-const PANELS: readonly Panel[] = ["prompt", "patch", "asks", "events", "handoff"];
+const PANELS: readonly Panel[] = ["prompt", "patch", "asks", "turns", "events", "handoff"];
+const LABELS: Record<Panel, string> = {
+  prompt: "Setup",
+  patch: "Patch",
+  asks: "Asks",
+  turns: "Turns",
+  events: "Activity",
+  handoff: "Handoff",
+};
 const TOKEN_KEY = "webilot.token";
 
 /** A repaint key no render can produce, so the first pass always runs. Real keys carry a `|`. */
 const UNPAINTED = "unpainted";
 
-let sessions: SessionListEntry[] = [];
-let sessionKey = UNPAINTED;
-let railKey = UNPAINTED;
+let topbarKey = UNPAINTED;
 
 /**
  * The token arrives in the URL fragment, which the browser never sends to the server, never puts
@@ -62,37 +73,6 @@ function bootToken(): string {
   } catch {
     return "";
   }
-}
-
-function nameModal(title: string, hint: string, run: (name: string) => Promise<unknown>): void {
-  openModal((close) => {
-    const input = el("input", {
-      class: "input",
-      placeholder: "name (optional)",
-      spellcheck: false,
-      autocomplete: "off",
-    });
-    const go = (): void => {
-      close();
-      void run(input.value.trim());
-    };
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") go();
-    });
-    return el(
-      "div",
-      { class: "stack" },
-      el("h2", { class: "h3" }, title),
-      el("p", { class: "hint" }, hint),
-      input,
-      el(
-        "div",
-        { class: "row right" },
-        el("button", { class: "btn btn-ghost", type: "button", onClick: close }, "Cancel"),
-        el("button", { class: "btn btn-primary", type: "button", onClick: go }, "Confirm"),
-      ),
-    );
-  });
 }
 
 function confirmModal(
@@ -128,149 +108,6 @@ function confirmModal(
   );
 }
 
-async function loadSessions(): Promise<void> {
-  const list = await attempt(() => getJson<SessionListEntry[]>("/api/sessions"));
-  if (!list) return;
-  sessions = list;
-  notify();
-}
-
-async function sessionAction(path: string, body: Record<string, unknown>): Promise<void> {
-  await attempt(() => post(path, body));
-  await loadSessions();
-}
-
-function lockNote(owner: LockOwner): HTMLElement {
-  return el(
-    "div",
-    { class: "lock" },
-    el(
-      "div",
-      { class: "lock-owner num" },
-      `held by ${owner.pid ?? "?"}@${owner.hostname ?? "?"}${owner.at ? ` since ${clock(owner.at)}` : ""}`,
-    ),
-    el("div", { class: "lock-hint" }, "There is no unlock action. Remove a dead lock by hand:"),
-    el("code", { class: "code select-all" }, `rm -r ${owner.path}`),
-  );
-}
-
-function sessionRow(entry: SessionListEntry): HTMLElement {
-  const label = entry.name ?? entry.sessionId.slice(0, 8);
-  return el(
-    "li",
-    {
-      class: `list-item${entry.current ? " is-selected" : ""}${entry.readable ? "" : " is-disabled"}`,
-    },
-    el(
-      "div",
-      { class: "row row-tight" },
-      el(
-        "button",
-        {
-          class: "list-item-title",
-          type: "button",
-          disabled: entry.current || !entry.readable,
-          title: entry.current ? "already open" : "resume this session",
-          onClick: () => void sessionAction("/api/sessions/resume", { query: entry.sessionId }),
-        },
-        label,
-      ),
-      entry.current ? el("span", { class: "badge badge-ok" }, "current") : null,
-      entry.locked ? el("span", { class: "badge badge-stale" }, "locked") : null,
-      entry.readable ? null : el("span", { class: "badge badge-danger" }, "unreadable"),
-    ),
-    entry.task ? el("div", { class: "list-item-meta trunc" }, entry.task) : null,
-    el(
-      "div",
-      { class: "list-item-meta num" },
-      `${entry.sessionId.slice(0, 8)} · next turn ${entry.nextTurn ?? "?"} · ${entry.openTurns ?? 0} open`,
-    ),
-    entry.loadError ? el("div", { class: "field-error" }, entry.loadError) : null,
-    entry.locked ? lockNote(entry.locked) : null,
-  );
-}
-
-function renderSessions(): void {
-  const open = snapshot()?.hasSession ?? false;
-  const key = JSON.stringify([sessions, open]);
-  if (key === railKey) return;
-  railKey = key;
-  mount(
-    qs("#rail-sessions"),
-    el(
-      "div",
-      { class: "row row-tight rail-actions" },
-      el(
-        "button",
-        {
-          class: "btn btn-primary btn-sm",
-          type: "button",
-          onClick: () =>
-            nameModal("New session", "A fresh durable session in this repository.", (name) =>
-              sessionAction("/api/sessions", name ? { name } : {}),
-            ),
-        },
-        "New",
-      ),
-      el(
-        "button",
-        {
-          class: "btn btn-ghost btn-sm",
-          type: "button",
-          disabled: !open,
-          title: "Fork the task and selections into a new session. History is not carried over.",
-          onClick: () =>
-            nameModal(
-              "Fork session",
-              "Copies the task, criteria, system prompt, template, selections, and skills. Turn history is not copied; use a handoff to continue this work in a new web chat.",
-              (name) => sessionAction("/api/sessions/copy", name ? { name } : {}),
-            ),
-        },
-        "Fork",
-      ),
-      el(
-        "button",
-        {
-          class: "btn btn-ghost btn-sm",
-          type: "button",
-          disabled: !open,
-          onClick: () =>
-            nameModal("Rename session", "Local label only; it never enters an envelope.", (name) =>
-              name ? sessionAction("/api/session/name", { name }) : Promise.resolve(),
-            ),
-        },
-        "Rename",
-      ),
-      el("span", { class: "spacer" }),
-      el(
-        "button",
-        {
-          class: "btn btn-ghost btn-sm",
-          type: "button",
-          title: "Re-read the session directory",
-          onClick: () => void loadSessions(),
-        },
-        "Refresh",
-      ),
-    ),
-    sessions.length
-      ? el("ul", { class: "list rail-list" }, ...sessions.map(sessionRow))
-      : el(
-          "div",
-          { class: "empty" },
-          el("div", { class: "empty-title" }, "No sessions yet"),
-          el("div", { class: "empty-hint" }, "Starting the server created none on purpose."),
-        ),
-    sessions.length
-      ? el(
-          "p",
-          { class: "hint" },
-          "This listing is not chain-verified; opening a session verifies its event log.",
-        )
-      : null,
-  );
-}
-
 function connectionChip(): HTMLElement {
   const live = ui.connection === "live";
   return el(
@@ -280,49 +117,52 @@ function connectionChip(): HTMLElement {
       title: streamDetail() || "the event stream is connected",
     },
     el("span", { class: "conn-dot" }),
-    el("span", null, live ? "live" : ui.connection),
+    live ? null : el("span", null, ui.connection),
     live || !ui.contactedAt ? null : el("span", { class: "num dim" }, `${ago(ui.contactedAt)} ago`),
   );
 }
 
+/**
+ * Only what the operator needs while they are typing: which repository this is, which chat is
+ * open, and anything that would change what a send means. Counters that belong to the harness's
+ * bookkeeping live in the drawer.
+ */
 function renderTopbar(): void {
   const state = snapshot();
   const facts = health();
   const dirty = state?.repo.dirty ?? facts?.dirty ?? false;
+  const pending = state?.asks.filter((ask) => ask.status === "pending").length ?? 0;
+  const patch = state?.patchReview?.paths.length ?? 0;
+  // Ahead of the repaint key: the progress bar changes far more often than the row around it,
+  // and behind the key it would latch on at the first in-flight call and never clear.
+  qs<HTMLElement>("#busy").hidden = !(ui.busy > 0 || (state?.busy ?? false));
+  const key = JSON.stringify([
+    state?.repo.name ?? facts?.repoName ?? "",
+    state?.repo.branch ?? facts?.branch ?? "",
+    dirty,
+    state?.session?.name ?? state?.session?.id ?? "",
+    facts?.commandsEnabled ?? false,
+    pending,
+    patch,
+    ui.connection,
+    ui.contactedAt,
+    Boolean(facts),
+  ]);
+  if (key === topbarKey) return;
+  topbarKey = key;
   mount(
     qs("#topbar"),
-    el(
-      "div",
-      { class: "brand" },
-      el("span", { class: "brand-mark" }, "◆"),
-      el("span", { class: "brand-name" }, "webilot"),
-    ),
-    el(
-      "div",
-      { class: "row row-tight" },
-      el("span", { class: "mono strong" }, state?.repo.name ?? facts?.repoName ?? "—"),
-      el("span", { class: "pill pill-muted mono" }, state?.repo.branch ?? facts?.branch ?? "—"),
-      dirty ? el("span", { class: "pill pill-warn" }, "dirty worktree") : null,
-    ),
-    el("span", { class: "spacer" }),
     state?.session
       ? el(
-          "div",
-          { class: "row row-tight" },
-          el("span", { class: "label" }, "session"),
-          el("span", { class: "strong" }, state.session.name ?? state.session.id.slice(0, 8)),
-          el(
-            "span",
-            { class: "pill pill-info num" },
-            `chat #${state.session.chatEpoch} · since ${state.session.epochStartTurn}`,
-          ),
-          el(
-            "span",
-            { class: "pill pill-muted num" },
-            `next ${String(state.nextTurn).padStart(4, "0")}`,
-          ),
+          "span",
+          { class: "topbar-title trunc" },
+          state.session.name ?? `Chat ${state.session.id.slice(0, 8)}`,
         )
-      : el("span", { class: "pill pill-warn" }, "no session"),
+      : el("span", { class: "topbar-title dim" }, "No chat open"),
+    el("span", { class: "spacer" }),
+    el("span", { class: "mono dim" }, state?.repo.name ?? facts?.repoName ?? "—"),
+    el("span", { class: "pill pill-muted mono" }, state?.repo.branch ?? facts?.branch ?? "—"),
+    dirty ? el("span", { class: "pill pill-warn" }, "uncommitted changes") : null,
     facts?.commandsEnabled
       ? el(
           "span",
@@ -333,25 +173,54 @@ function renderTopbar(): void {
           "commands enabled",
         )
       : null,
+    // Two shortcuts into the drawer, shown only when there is something behind them.
+    patch
+      ? el(
+          "button",
+          {
+            class: "btn btn-sm btn-primary",
+            type: "button",
+            onClick: () => setPanel("patch"),
+          },
+          `Review patch · ${patch}`,
+        )
+      : null,
+    pending
+      ? el(
+          "button",
+          { class: "btn btn-sm", type: "button", onClick: () => setPanel("asks") },
+          `Asks · ${pending}`,
+        )
+      : null,
     el(
       "button",
       {
-        class: "btn btn-ghost btn-sm",
+        class: "btn btn-sm btn-ghost",
+        type: "button",
+        aria: { expanded: String(ui.drawerOpen) },
+        onClick: () => setDrawer(!ui.drawerOpen),
+      },
+      ui.drawerOpen ? "Hide details" : "Details",
+    ),
+    el(
+      "button",
+      {
+        class: "btn btn-sm btn-ghost",
         type: "button",
         disabled: !facts,
+        title: "Stop the local server",
         onClick: () =>
           confirmModal(
             "Shut the server down",
-            "The console stops, the session lock is released, and this page goes offline.",
+            "The console stops, the open chat is unlocked, and this page goes offline.",
             "Shut down",
             () => attempt(() => post("/api/shutdown")),
           ),
       },
-      "Shutdown",
+      "Quit",
     ),
     connectionChip(),
   );
-  qs<HTMLElement>("#busy").hidden = !(ui.busy > 0 || (state?.busy ?? false));
 }
 
 function banner(kind: string, title: string, ...rest: (Node | string | null)[]): HTMLElement {
@@ -373,7 +242,7 @@ function renderTray(): void {
       ? null
       : banner(
           ui.connection === "offline" ? "danger" : "warn",
-          "The live stream is not connected",
+          "Not connected to the local server",
           el(
             "span",
             { class: "banner-body" },
@@ -406,27 +275,17 @@ function renderTray(): void {
         )
       : null,
     ui.notice ? banner("info", "note", el("span", { class: "banner-body" }, ui.notice)) : null,
-    state && !state.hasSession
-      ? banner(
-          "info",
-          "No session is open",
-          el(
-            "span",
-            { class: "banner-body" },
-            "Starting the server locks nothing. Create or resume a session in the left rail before building a request.",
-          ),
-        )
-      : null,
   );
 }
 
-function renderPanels(): void {
+function renderDrawer(): void {
   const state = snapshot();
   const pending = state?.asks.filter((ask) => ask.status === "pending").length ?? 0;
   const counts: Record<Panel, string> = {
     prompt: "",
     patch: state?.patchReview ? String(state.patchReview.paths.length) : "",
     asks: pending ? String(pending) : "",
+    turns: state?.openTurns.length ? String(state.openTurns.length) : "",
     events: "",
     handoff: state?.handoffArmed ? "armed" : "",
   };
@@ -437,32 +296,26 @@ function renderPanels(): void {
     tab.setAttribute("aria-selected", String(active));
     tab.tabIndex = active ? 0 : -1;
     tab.dataset.count = counts[panel];
-    const label = panel[0]!.toUpperCase() + panel.slice(1);
-    tab.setAttribute("aria-label", counts[panel] ? `${label}, ${counts[panel]}` : label);
+    tab.setAttribute(
+      "aria-label",
+      counts[panel] ? `${LABELS[panel]}, ${counts[panel]}` : LABELS[panel],
+    );
     qs<HTMLElement>(`#panel-${panel}`).hidden = !active;
   }
-}
-
-function syncSessions(): void {
-  const state = snapshot();
-  const key = `${state?.hasSession ?? false}|${state?.session?.id ?? ""}|${state?.session?.name ?? ""}`;
-  if (key === sessionKey) return;
-  sessionKey = key;
-  void loadSessions();
+  qs<HTMLElement>("#drawer").hidden = !ui.drawerOpen;
+  qs<HTMLElement>("#app").dataset.drawer = ui.drawerOpen ? "open" : "closed";
 }
 
 function paint(): void {
   renderTopbar();
   renderTray();
-  renderPanels();
-  renderSessions();
-  syncSessions();
+  renderDrawer();
 }
 
 /**
  * Each region is loaded independently and a failure is reported in the region itself. A view that
- * is absent or broken must not take the shell down with it: the operator still needs the session
- * rail, the connection state, and every other region that did load.
+ * is absent or broken must not take the shell down with it: the operator still needs the chat
+ * list, the connection state, and every other region that did load.
  */
 async function loadViews(): Promise<void> {
   await Promise.all(
@@ -493,7 +346,7 @@ function wireTabs(): void {
   for (const tab of document.querySelectorAll<HTMLButtonElement>(".tab[data-panel]")) {
     const panel = tab.dataset.panel as Panel | undefined;
     if (!panel || !PANELS.includes(panel))
-      throw new Error(`The inspector declares an unknown panel: ${String(panel)}`);
+      throw new Error(`The drawer declares an unknown panel: ${String(panel)}`);
     const activate = (next: Panel): void => {
       setPanel(next);
       qs<HTMLButtonElement>(`.tab[data-panel="${next}"]`).focus();
@@ -512,6 +365,7 @@ function wireTabs(): void {
       activate(next);
     });
   }
+  qs<HTMLButtonElement>("#drawer-close").addEventListener("click", () => setDrawer(false));
 }
 
 async function boot(): Promise<void> {

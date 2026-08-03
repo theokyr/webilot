@@ -1,6 +1,6 @@
 import type { ErrorCode, Health, SessionEvent, Snapshot } from "@webilot/server";
 
-export type Panel = "prompt" | "patch" | "asks" | "events" | "handoff";
+export type Panel = "prompt" | "patch" | "asks" | "turns" | "events" | "handoff";
 export type Connection = "connecting" | "live" | "retrying" | "offline";
 
 /** The structural shape of `ApiFailure`; kept here so nothing in state imports the transport. */
@@ -13,10 +13,14 @@ export interface Failure {
 
 export interface UiState {
   panel: Panel;
+  /** Whether the detail drawer is showing. Everything in it is optional to the chat itself. */
+  drawerOpen: boolean;
   /** The open turn the rail and timeline are focused on. */
   selectedTurn: string | null;
-  /** Survives a repaint of the dock, so a rejected candidate is never lost. */
+  /** Survives a repaint of the composer, so a rejected candidate is never lost. */
   pasteBuffer: string;
+  /** The message being written. Survives a repaint and a trip through the drawer. */
+  draft: string;
   /** Diff sections the operator opened, by `<turnId>:<path>`. */
   expandedFiles: Set<string>;
   error: Failure | null;
@@ -30,8 +34,10 @@ export interface UiState {
 
 export const ui: UiState = {
   panel: "prompt",
+  drawerOpen: false,
   selectedTurn: null,
   pasteBuffer: "",
+  draft: "",
   expandedFiles: new Set(),
   error: null,
   notice: null,
@@ -112,8 +118,16 @@ export function setConnection(next: Connection): void {
   notify();
 }
 
+/** Selecting a panel opens the drawer: choosing a detail and asking to see it are one gesture. */
 export function setPanel(panel: Panel): void {
   ui.panel = panel;
+  ui.drawerOpen = true;
+  notify();
+}
+
+export function setDrawer(open: boolean): void {
+  if (ui.drawerOpen === open) return;
+  ui.drawerOpen = open;
   notify();
 }
 

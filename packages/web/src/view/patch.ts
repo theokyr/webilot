@@ -330,7 +330,7 @@ function content(state: Snapshot | null): Child[] {
         "div",
         { class: "empty" },
         el("div", { class: "empty-title" }, "No session is open"),
-        el("div", { class: "empty-hint" }, "Create or resume one in the left rail."),
+        el("div", { class: "empty-hint" }, "Pick one on the left, or start a new chat."),
       ),
     ];
   if (state.patchRev === undefined)

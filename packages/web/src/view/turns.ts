@@ -11,7 +11,7 @@ import type { OpenTurn } from "@webilot/server";
 import { attempt, post } from "../api.js";
 import { ago, el, mount as replace, openModal } from "../dom.js";
 import { setUi, snapshot, subscribe, ui } from "../state.js";
-// Re-copying is an outbound disclosure, so it goes through the dock's gate — the same one the
+// Re-copying is an outbound disclosure, so it goes through the shared gate — the same one the
 // first copy of a turn passes. There is deliberately no second copy path in this module.
 import { copyGate } from "./dock.js";
 
@@ -210,7 +210,7 @@ function render(): void {
           el(
             "div",
             { class: "empty-hint" },
-            "Build a request in the dock. The turn it opens stays here until a reply binds it.",
+            "Send a message from the composer. What it opens stays here until a reply comes back for it.",
           ),
         ),
     el(
