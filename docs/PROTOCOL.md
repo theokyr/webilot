@@ -1,5 +1,7 @@
 # Webilot Protocol 1
 
+Webilot speaks three envelopes. It generates a **request**; the model returns a **response**; and when a response is refused, Webilot may hand back a **rejection** naming exactly what failed and, where it can derive one confidently, how to fix it.
+
 Requests use one raw JSON object, serialized without insignificant whitespace to reduce the bytes and tokens disclosed to the web chat. Responses may use one raw JSON object or one object inside an exact Markdown `json` code block. The fenced form keeps a web renderer from interpreting unified-diff content as Markdown; raw JSON avoids collisions when a response string contains a Markdown fence. No prose or additional blocks are allowed.
 
 The action set is additive within `webilot/1`; a newer harness accepts strictly more and produces requests a prior harness still validates.
@@ -21,6 +23,7 @@ Generated items use reserved labels:
 | `continuation:<turnId>` | instruction | 100 | the verbatim continuation of an accepted `partial` response |
 | `policy:commands` | instruction | 100 | the argument-vector prefixes an operator may be offered |
 | `handoff:<sessionId8>@<turnId>` | evidence | 95 | locally derived memory of this session for a new chat |
+| `rejection:<turnId>` | evidence | 92 | the refusal a still-open turn last received, with its codes and suggestions |
 | `history:<turnId>` | evidence | 90 | one prior turn reduced to status, patched paths, and quoted summary |
 | `asks:<turnId>` | evidence | 80 | requests already refused in this session |
 | `command:<askId>` | evidence | 80 | captured output of a command the operator ran |
@@ -85,7 +88,7 @@ Skills use the existing context-item schema and do not version or extend the env
 
 ## Response
 
-The model returns the identity fields exactly and includes every required top-level field: `protocol`, `kind`, `sessionId`, `turnId`, `requestDigest`, `status`, `summary`, `actions`, and `continuation`. Unknown fields are invalid.
+The model returns the identity fields exactly and includes every required top-level field: `protocol`, `kind`, `sessionId`, `turnId`, `requestDigest`, `status`, `summary`, `actions`, and `continuation`. One optional field is defined: `message`, up to 4,000 characters of prose addressed to the operator — the sentence that would accompany a question, a caveat, or a hand-back. `summary` stays the one-line headline; `message` is what a chat client renders as the model speaking. It is untrusted model text, it authorizes nothing, and it is shown as chat rather than as a harness statement. Every other unknown field is invalid.
 
 Patch actions contain exactly `type`, `summary`, and `unifiedDiff`; paths are derived from the diff. JSON serialization represents actual diff line breaks as `\n` escapes. It must not double-escape them into literal backslash characters. Every hunk header contains ranges such as `@@ -1,3 +1,4 @@`, and its declared line counts must match the hunk body. Each action's diff must end with a final newline, including when a response carries several of them.
 
@@ -101,6 +104,7 @@ The preferred response is wrapped in a single code block whose opening line is e
   "requestDigest": "64 lowercase hexadecimal characters copied from the request",
   "status": "complete",
   "summary": "Advance to the next unapproved item after approval.",
+  "message": "I kept the reducer pure and moved the scroll into the view; say if you would rather it stayed in the handler.",
   "actions": [
     {
       "type": "patch",
@@ -125,7 +129,7 @@ Allowed action types are:
 - `request_command`: an argument vector the operator may run for its output; never self-executing;
 - `compaction`: a durable session digest with the turns it claims to cover;
 - `suggest_command`: an inert validation suggestion;
-- `note`: a concise finding or explanation.
+- `note`: a concise finding or explanation, carrying exactly one of `text` or `message`. The two spellings mean the same thing; which one arrives is a transport detail, and supplying both or neither is invalid.
 
 `needs_context` status requires a `request_context` or a `request_command` action. `partial` requires a continuation string and may contain only complete actions. Partial JSON and partial patches are invalid.
 
@@ -162,6 +166,54 @@ A `file` ask names one repository-relative path and an optional inclusive line r
 ```
 
 A compaction is requested by the `compact` template, whose request carries `history:<turnId>` items and an empty `allowedPaths`. `coveredTurns` is checked against the turn history actually packed; a claim naming a turn that was not supplied rejects the response. The digest is stored quoted, attributed to its source turn and content digest, and later carried inside a `handoff:` item. It authorizes nothing.
+
+## Rejection
+
+A refused candidate leaves every open turn unchanged, so the harness can say what was wrong and let the same turn be answered again. The operator may hand back one rejection envelope, generated by Webilot, never by the model:
+
+```json
+{
+  "protocol": "webilot/1",
+  "kind": "rejection",
+  "sessionId": "d1ed...",
+  "turnId": "0004",
+  "requestDigest": "64 lowercase hexadecimal characters",
+  "stage": "policy",
+  "errors": [
+    {
+      "code": "patch.path_unauthorized",
+      "message": "Unauthorized patch path: src/other.ts",
+      "detail": { "path": "src/other.ts", "allowedPaths": ["src/review.ts"] },
+      "suggestions": [
+        "Only src/review.ts may be patched this turn. Patch one of those, or return status needs_context with a request_context file ask for src/other.ts."
+      ]
+    }
+  ],
+  "openTurns": [{ "turnId": "0004", "requestDigest": "64 lowercase hexadecimal characters" }],
+  "retry": "Your previous response was not accepted because an action violated the constraints this turn was given. Turn 0004 is still open. ..."
+}
+```
+
+`stage` names the boundary that refused the candidate, in the order the receive path evaluates them: `frame`, `json`, `binding`, `budget`, `schema`, `policy`, `git`, and `harness`. The last means the harness itself failed locally and the model is not being asked to correct anything.
+
+`turnId` and `requestDigest` are the identity of the turn that stayed open, so a corrected response repeats them verbatim. Both are `null` when nothing bound; `openTurns` then names every turn that can still be answered, which is the same list the binding diagnostic quotes.
+
+Each entry in `errors` carries an enumerated `code`, the harness's own sentence, optional locally derived `detail`, and `suggestions`. Codes are additive within `webilot/1`; branch on the code rather than parsing the message. Defined codes are:
+
+| Stage | Codes |
+| --- | --- |
+| `frame` | `frame.not_json_object`, `frame.fence_not_exact`, `frame.truncated` |
+| `json` | `json.parse_failed` |
+| `binding` | `binding.identity_missing`, `binding.session_mismatch`, `binding.turn_not_open`, `binding.digest_mismatch`, `binding.no_open_turns` |
+| `budget` | `budget.output_tokens_exceeded` |
+| `schema` | `schema.unknown_field`, `schema.missing_field`, `schema.invalid_value`, `schema.invalid_combination` |
+| `policy` | `patch.incomplete`, `patch.malformed_diff`, `patch.hunk_counts_mismatch`, `patch.unsupported_change`, `patch.path_unauthorized`, `patch.file_count_exceeded`, `patch.size_exceeded`, `patch.empty`, `compaction.turn_not_supplied` |
+| `git` | `git.apply_failed` |
+| `harness` | `harness.request_unreadable`, `harness.internal` |
+
+`suggestions` are emitted only where the harness can derive the correction from what it already holds: the digest it recorded, the paths it authorized, the counts a hunk header declared, the coordinates Git reported. An empty array is the honest answer when it cannot, and is never padded with a guess. A suggestion is advice, not authority: it grants no path, opens no turn, and is judged like any other content when the corrected response arrives.
+
+A rejection contains no repository content beyond what that turn already disclosed, and Webilot never sends one on its own. The notice is offered to the operator, who chooses whether to paste it. The refusal is also carried into the next request the session builds, as a `rejection:<turnId>` evidence item, so a model that never saw the notice still learns what was refused; it is dropped as soon as its turn is answered, discarded, or expired.
 
 ## Transport Repair
 

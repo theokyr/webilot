@@ -17,6 +17,7 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 - Require a per-invocation, non-persistable operator approval of an exact argument vector before running any command, and invalidate the patch review afterwards.
 - Allocate a turn only when a request is built. Re-copying an open request must allocate nothing.
 - Preserve retryability of every open turn after a rejected response and never advance the turn merely because a candidate was received.
+- Refuse at the boundary that refused, with an enumerated code, the locally derived facts, and a suggestion only where one is derivable from what the harness already holds. Never rebuild a stage or a cause by matching prose, and never let a suggestion authorize anything.
 - Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression.
 - Do not restore, reset, or stash an operator's dirty worktree.
 

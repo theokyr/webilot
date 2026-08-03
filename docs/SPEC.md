@@ -102,6 +102,7 @@ A session has an immutable protocol ID and MAY have a mutable local name. State 
 - the request that authorized the accepted response, and its digest;
 - active accepted response, if any;
 - the ask ledger, recorded compactions, and handoff arming;
+- the most recent refusal diagnostic, if any, and the turn it belongs to;
 - local chat-epoch metadata;
 - patch-check and apply results needed for rendering;
 - timestamps and supported schema-version metadata.
@@ -133,6 +134,8 @@ Source context reaching EOF MUST encode whether the file has a final newline usi
 ### 5.3 Session Events
 
 Every meaningful state transition and external process result MUST append a typed event. Recoverable event categories include session creation, naming, copying and switching; task, criteria, system-prompt, and template changes; context and skill additions/removals; request construction; request re-copy and outbound disclosure; turn discard, expiry, and labelling; candidate receipt prior to binding; raw response receipt; repair; rejection or acceptance; ask resolution, grant, and refusal; command approval and execution; compaction acceptance; handoff inclusion; chat port; continuation clearing; patch check; and patch application.
+
+A rejection event MUST record the refusing stage and the enumerated error codes alongside its human-readable sentence, so the event log explains a refusal without re-parsing prose. Disclosing a rejection notice to the operator MUST append its own event, as an outbound request re-copy does.
 
 Events MUST retain enough identity and diagnostic information to explain what happened without trusting the mutable projection. Secrets and unnecessary full duplicates SHOULD NOT be added to events when an immutable turn artifact already holds the evidence.
 
@@ -173,8 +176,11 @@ A response contains:
 - the three exact request identity fields;
 - status;
 - summary;
+- an optional operator-facing `message`;
 - a complete action array;
 - a nullable continuation.
+
+`message` is model-authored prose addressed to the operator: the sentence that accompanies a question, a caveat, or a hand-back. It MUST be byte-capped, MUST NOT authorize anything, and MUST be rendered as untrusted chat text rather than as a harness statement. `summary` remains the one-line headline; an implementation MUST NOT substitute one for the other.
 
 Recovered action variants are:
 
@@ -183,7 +189,7 @@ Recovered action variants are:
 - `request_command`, containing an argument vector and a purpose. It carries no execution authority;
 - `compaction`, containing a durable session digest and the turn identifiers it claims to cover;
 - `suggest_command`, containing a command and purpose but no execution authority;
-- `note`, containing a concise finding or explanation.
+- `note`, containing a concise finding or explanation under exactly one of `text` or `message`. Both spellings denote the same field; supplying both or neither MUST be invalid, and every reader MUST resolve the body through one accessor rather than assuming a spelling.
 
 A `needs_context` response MUST include a `request_context` or a `request_command` action. A `partial` response MUST have a non-empty continuation string and MAY contain only individually complete actions. After accepting `partial`, the next request built for that session MUST include the continuation verbatim as a complete priority-100 instruction context item labeled `continuation:<prior-turn-id>`; the projection and UI MUST show that it was included. It MUST NOT authorize patch paths. Partial JSON and partial unified diffs are always invalid.
 
@@ -230,6 +236,28 @@ When the budget cannot accommodate the handoff at full detail, the generator MUS
 A compaction is an ordinary turn built from a dedicated template whose `allowedPaths` is empty. The response's claimed `coveredTurns` MUST be validated against the turn-history items the harness actually packed; a claim naming an unsupplied turn MUST reject the response. Compaction text is stored quoted and attributed and MUST NOT be treated as authorizing anything.
 
 Including a handoff is an outbound disclosure of prior task text, notes, and paths to a chat that never saw them. The disclosure warning of §16 MUST state that this is a re-disclosure to a different conversation.
+
+### 6.7 Rejection Envelope
+
+A refused candidate leaves every open turn unchanged, so the harness MAY state the refusal in the protocol's own language and let the same turn be answered again. A rejection is harness-authored; a model MUST NOT emit one and an implementation MUST NOT accept one as a response.
+
+A rejection contains:
+
+- `protocol` and `kind: "rejection"`;
+- the session identity;
+- the turn identity that stayed open, or `null` for both `turnId` and `requestDigest` when nothing bound;
+- the refusing `stage`, drawn from the pipeline of §12.4;
+- a non-empty `errors` array;
+- the turns that can still be answered;
+- a `retry` sentence stating that the named turn is still open and one corrected response is expected.
+
+Each error carries an enumerated `code`, the harness's own sentence, optional locally derived `detail`, and a possibly empty `suggestions` array. Codes MUST be enumerated by the specification and additive within `webilot/1`, so a reader branches on the code rather than parsing the message. Every stage MUST have at least one code, including the stage that reports a local harness failure, which MUST be distinguishable from a failure the model is being asked to correct.
+
+A suggestion MUST be derived from what the harness already holds: the digest it recorded, the paths it authorized, the line counts a hunk header declared, the coordinates Git reported, the turn history it packed. When no such derivation exists, `suggestions` MUST be empty; an implementation MUST NOT pad it with a guess, and MUST NOT present a guess as a locally verified fact. A suggestion is advice and MUST NOT grant a path, open a turn, relax a constraint, or reduce the scrutiny applied to the corrected response.
+
+A rejection MUST NOT disclose repository content beyond what the turn it names already disclosed, and it MUST NOT be transmitted by the harness. An implementation SHOULD place the notice on the local clipboard as part of reporting the refusal, so recovering from one is a single gesture; transmitting it remains the operator's act of pasting, and each disclosure MUST append its own event. A clipboard failure MUST be reported and MUST leave the notice retrievable by an explicit command.
+
+The most recent refusal MUST also be available to the next request the session builds, as a `rejection:<turnId>` evidence item, so a model that never received the notice still learns what was refused. It MUST NOT authorize any path, and it MUST be dropped once the turn it describes is accepted, discarded, or expired.
 
 ## 7. Templates And Tasks
 
@@ -369,6 +397,8 @@ Binding MAY precede schema validation, because it compares three untrusted strin
 
 Acceptance is atomic. Any failure MUST record a rejection and leave every open turn retryable with its own identity, and MUST NOT advance the turn counter. A previously accepted response MUST NOT be replaced by a failed candidate.
 
+Every stage of this pipeline MUST refuse with a structured diagnostic as specified in §19, produced at the point of refusal. A later layer MUST NOT reconstruct the failing stage, the cause, or the correction by matching the diagnostic's prose.
+
 ## 13. Patch Policy
 
 A patch MUST be a complete standard unified diff that the chosen parser and Git both accept. Every old and new path MUST normalize to an authorized repository-relative path. The policy MUST reject:
@@ -381,6 +411,8 @@ A patch MUST be a complete standard unified diff that the chosen parser and Git 
 - malformed file sections or incomplete hunks;
 - unsupported binary, rename, copy, or mode operations unless explicitly specified by a later protocol;
 - input that fails `git apply --check --whitespace=error-all`.
+
+Each of these refusals MUST carry its own enumerated code and the locally derived facts behind it — the authorized paths, the file count and its limit, the declared hunk counts, the Git coordinates — so the refusal is actionable without re-reading the diff.
 
 All patch actions in one response are one policy unit. File counts MUST be based on distinct affected paths parsed from the combined diff, not the model's summary. A valid policy check is non-mutating.
 
@@ -401,11 +433,14 @@ turns/0001_response.raw.txt
 turns/0001_response.repaired.txt
 turns/0001_response.json
 turns/0001_patch.diff
+turns/0001_rejection.json
 turns/0001_compaction.json
 turns/0001_command_0.json
 turns/0001_command_0.stdout.txt
 turns/0001_command_0.stderr.txt
 ```
+
+The `inbox` directory holds the operator's raw bytes and nothing the harness authored; a refusal diagnostic is a turn artifact, written under the bound turn or under `unbound_rejection.json` when nothing bound. It is the latest diagnostic in full, because every refusal is already enumerated in the event log with its stage and codes and every candidate's own bytes are already retained.
 
 An `inbox` name MUST be derivable from the candidate bytes and the clock alone, so a candidate that binds to no turn is still retained, and MUST be a legal plain filename on every supported platform. A command artifact's index is the action index of the ask that produced it, so two command asks in one turn cannot overwrite each other's captured output.
 
@@ -459,7 +494,7 @@ Plain text MAY set a short task. Commands MUST parse deterministically and show 
 
 ### 18.2 Import Response
 
-`/receive` reads the clipboard candidate, invokes the complete engine pipeline, and renders acceptance or a precise rejection. It MUST NOT claim success merely because JSON parsed. It MUST report which turn bound and whether that resolution was stale. Every open turn remains available after rejection. `/send` builds and copies the next bound request; re-copying an open turn's persisted request MUST be a separate command that allocates nothing.
+`/receive` reads the clipboard candidate, invokes the complete engine pipeline, and renders acceptance or a precise rejection. It MUST NOT claim success merely because JSON parsed. It MUST report which turn bound and whether that resolution was stale. Every open turn remains available after rejection. A refusal MUST be rendered with its stage, its codes, and any suggestions it carries, and the notice of §6.7 for the still-open turn MUST be offered without a second command rather than leaving the operator to describe the failure themselves. `/send` builds and copies the next bound request; re-copying an open turn's persisted request MUST be a separate command that allocates nothing.
 
 ### 18.3 Check And Apply
 
@@ -467,7 +502,11 @@ Plain text MAY set a short task. Commands MUST parse deterministically and show 
 
 ## 19. Error Handling And Diagnostics
 
-Errors SHOULD identify the failed trust-boundary stage without dumping unnecessary sensitive content. Useful categories include frame, repair, JSON parse, schema, identity binding, status/action consistency, patch parse, path policy, file count, Git check, ask resolution, command policy, compaction coverage, persistence, clipboard, and editor failures.
+Errors MUST identify the failed trust-boundary stage without dumping unnecessary sensitive content. Stages include frame, repair, JSON parse, schema, identity binding, status/action consistency, patch parse, path policy, file count, Git check, ask resolution, command policy, compaction coverage, persistence, clipboard, and editor failures.
+
+A refusal on the receive path MUST be raised at the boundary that refused it, carrying its stage, an enumerated code, the locally derived facts behind it, and any suggestion the harness can derive with confidence. The operator-visible sentence, the machine-readable code, and the suggested correction are one value; an implementation MUST NOT reconstruct any of them later by matching prose, and an adapter MUST NOT re-derive a stage a client could have been told. Where an adapter reports a refusal across a boundary, it MUST carry the structured diagnostic alongside the sentence.
+
+A suggestion is bounded by §6.7: derived from what the harness holds, absent when nothing can be derived, and never authority.
 
 Diagnostics MUST distinguish raw and repaired candidates. They MUST NOT describe a rejected response as active, an unexecuted suggested command as completed, or an offered command ask as run. Process failures SHOULD include sanitized stdout/stderr and exit status.
 
@@ -499,6 +538,9 @@ Focused behavioral tests SHOULD cover at least:
 - command parsing and inert suggested commands;
 - re-copy allocating no turn, and a stale open turn resolving against its own `allowedPaths`;
 - an unbound candidate still leaving an inbox artifact and a receipt event;
+- a coded diagnostic for each refusing stage, with the facts it claims and a suggestion only where one is derivable;
+- a refusal carried into the next request as non-authorizing evidence and dropped once its turn resolves;
+- an operator-facing `message` on a response, and a note carrying exactly one of its two spellings;
 - rejection of a discarded turn's reply, and `turn_expired` at the open-turn cap;
 - legacy untyped ask normalization, refusal-ledger carry-forward, and rejection of a glob as a `file` ask path;
 - `coveredTurns` rejection naming an unsupplied turn;
