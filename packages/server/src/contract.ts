@@ -261,11 +261,17 @@ export interface Health {
   commandsEnabled: boolean;
 }
 export interface LockOwner {
-  /** Stale-lock recovery is manual: show `rm -r <path>` as text. There is no unlock route. */
+  /** Where the lock lives, so manual recovery stays available alongside POST /api/sessions/unlock. */
   path: string;
   pid?: number;
   hostname?: string;
   at?: string;
+  /**
+   * Whether the recorded process still exists. Present only when the lock names this same host
+   * and a pid — liveness on another machine is not observable from here, and its absence must
+   * never be read as "safe to unlock".
+   */
+  live?: boolean;
 }
 export interface SessionListEntry {
   sessionId: string;

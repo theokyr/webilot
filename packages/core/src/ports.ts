@@ -77,6 +77,11 @@ export interface SessionStorePort {
   /** Returns the acquired lock path so a caller can acquire the next lock before releasing it. */
   acquire(id: string): Promise<string>;
   release(path?: string): Promise<void>;
+  /**
+   * Operator-driven stale-lock recovery. Refuses a lock this process holds, and asserts nothing
+   * about whether the recorded owner is still alive.
+   */
+  breakLock(id: string): Promise<void>;
   /** Best-effort release usable from synchronous exit handlers. */
   releaseSync(): void;
   artifact(id: string, name: string, data: string): Promise<void>;

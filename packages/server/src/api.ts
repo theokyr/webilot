@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseSelection, templates, type Engine, type RepositoryInfo } from "@webilot/core";
 import type { Refusal, SessionState, SourceSelection, TemplateId } from "@webilot/domain";
@@ -245,6 +246,21 @@ export class Api {
     return null;
   }
 
+  /**
+   * Whether the recorded owner is still running, answered only when it is answerable: the lock
+   * must name this same host, because a pid from another machine says nothing about a process
+   * here. Signal 0 delivers nothing and only asks whether the process exists; EPERM means it
+   * exists and belongs to someone else, which is still alive.
+   */
+  private static liveness(raw: Partial<LockOwner>): boolean | undefined {
+    if (typeof raw.pid !== "number" || raw.hostname !== hostname()) return undefined;
+    try {
+      process.kill(raw.pid, 0);
+      return true;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "EPERM";
+    }
+  }
   private async owner(sessionId: string): Promise<LockOwner | null> {
     const path = join(this.sessionDir(sessionId), "writer.lock");
     try {
@@ -256,11 +272,13 @@ export class Api {
       const raw = JSON.parse(
         await readFile(join(path, "owner.json"), "utf8"),
       ) as Partial<LockOwner>;
+      const live = Api.liveness(raw);
       return {
         path,
         ...(typeof raw.pid === "number" ? { pid: raw.pid } : {}),
         ...(typeof raw.hostname === "string" ? { hostname: raw.hostname } : {}),
         ...(typeof raw.at === "string" ? { at: raw.at } : {}),
+        ...(live === undefined ? {} : { live }),
       };
     } catch {
       // A lock with unreadable metadata is still a lock. Reporting the path lets the operator
@@ -303,6 +321,19 @@ export class Api {
     // that is the cause — is passed through untouched. GET /api/sessions renders the owner.
     return Api.result(
       await this.mutate(rev, () => this.engine.switchSession(query)).catch((e: unknown) => {
+        if (e instanceof ApiError) throw e;
+        throw new ApiError(409, "engine", (e as Error).message);
+      }),
+    );
+  }
+  /**
+   * Removes another writer's lock so the session can be opened here. Nothing about the previous
+   * owner is inferred and nothing is opened as a side effect: the operator saw the owner and its
+   * liveness in the listing, decided, and may now resume the session as a separate act.
+   */
+  async unlockSession(rev: number, sessionId: string): Promise<MutationResult> {
+    return Api.result(
+      await this.mutate(rev, () => this.engine.store.breakLock(sessionId)).catch((e: unknown) => {
         if (e instanceof ApiError) throw e;
         throw new ApiError(409, "engine", (e as Error).message);
       }),
@@ -660,6 +691,10 @@ export function routes(api: Api): Route[] {
     post("/api/sessions/resume", async (c) => {
       const b = parse(body.resumeSession, c.body);
       return json(200, await api.resumeSession(b.rev, b.query));
+    }),
+    post("/api/sessions/unlock", async (c) => {
+      const b = parse(body.unlockSession, c.body);
+      return json(200, await api.unlockSession(b.rev, b.sessionId));
     }),
     post("/api/sessions/copy", async (c) => {
       const b = parse(body.copySession, c.body);

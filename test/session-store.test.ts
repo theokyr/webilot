@@ -185,3 +185,26 @@ test("sessions written into the repository by an older Webilot are moved out on 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a stale lock can be broken deliberately, and a held one cannot", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-test-"));
+  const home = join(root, ".webilot-home");
+  const store = new SessionStore(root, home);
+  const other = new SessionStore(root, home);
+  try {
+    const state = await store.create("locked");
+    // The holder is refused: releasing its own claim here would leave it writing unowned.
+    await assert.rejects(store.breakLock(state.sessionId), /This process holds that lock/);
+    // Another process may break it, and then take it.
+    await other.breakLock(state.sessionId);
+    assert.equal(existsSync(join(store.dir(state.sessionId), "writer.lock")), false);
+    await other.acquire(state.sessionId);
+    await other.release();
+    // Breaking a lock that is not there says so rather than reporting success.
+    await assert.rejects(other.breakLock(state.sessionId), /is not locked/);
+  } finally {
+    await store.release();
+    await other.release();
+    await rm(root, { recursive: true, force: true });
+  }
+});

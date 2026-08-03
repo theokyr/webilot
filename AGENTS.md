@@ -21,6 +21,7 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 - Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression.
 - Do not restore, reset, or stash an operator's dirty worktree.
 - Keep session storage out of the repository. Sessions live under `${WEBILOT_HOME:-~/.webilot}/projects/<slug>/sessions/`, the slug is a readable name rather than an identity, and a session belongs to a repository only when its own persisted `repositoryRoot` says so.
+- Offering stale-lock recovery is allowed; stealing a lock is not. An unlock must refuse a lock the acting process holds, must alter nothing but the lock, and must report what is actually known about the owner without turning an unanswerable liveness question into reassurance.
 
 ## Dependency Boundaries
 

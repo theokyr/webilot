@@ -224,6 +224,26 @@ export class SessionStore implements SessionStorePort {
       this.locks.delete(held);
     }
   }
+  /**
+   * Removes another writer's lock. This is recovery, not coordination: a lock this process is
+   * itself holding is refused, because releasing it here would leave the engine writing to a
+   * session it no longer owns and a second process free to claim it.
+   *
+   * Whether the previous owner is really gone is not knowable from here, so it is not claimed.
+   * The caller shows the recorded owner and whatever liveness it could establish, and the
+   * operator decides.
+   */
+  async breakLock(id: string): Promise<void> {
+    const path = join(this.dir(id), "writer.lock");
+    if (this.locks.has(path))
+      throw new Error("This process holds that lock; switch away from the session instead");
+    try {
+      await readdir(path);
+    } catch {
+      throw new Error(`Session ${id} is not locked`);
+    }
+    await rm(path, { recursive: true, force: true });
+  }
   releaseSync(): void {
     for (const held of this.locks) {
       try {

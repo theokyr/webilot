@@ -203,3 +203,70 @@ test("web session edits preserve the system prompt and structured source regions
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a lock left by a dead writer can be reported and broken from the console", async () => {
+  const root = await repository();
+  const server = await createServer({ repository: root, port: 0, token: TOKEN });
+  const base = `http://127.0.0.1:${server.port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    origin: base,
+    "content-type": "application/json",
+  };
+  const list = async (): Promise<
+    Array<{ sessionId: string; locked: { pid?: number; live?: boolean } | null }>
+  > =>
+    (await (await fetch(`${base}/api/sessions`, { headers })).json()) as Array<{
+      sessionId: string;
+      locked: { pid?: number; live?: boolean } | null;
+    }>;
+  const send = (path: string, value: unknown): Promise<Response> =>
+    fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(value) });
+  try {
+    const created = (await (await send("/api/sessions", { rev: 0 })).json()) as {
+      rev: number;
+      snapshot: { session?: { id: string } };
+    };
+    const id = created.snapshot.session!.id;
+    const store = new SessionStore(server.engine.root);
+    const lock = join(store.dir(id), "writer.lock");
+
+    // This process holds it: it is listed as live, and unlocking is refused rather than
+    // leaving the engine writing to a session whose claim it just dropped.
+    const held = (await list()).find((entry) => entry.sessionId === id)!;
+    assert.equal(held.locked?.pid, process.pid);
+    assert.equal(held.locked?.live, true);
+    const refused = await send("/api/sessions/unlock", { rev: created.rev, sessionId: id });
+    assert.equal(refused.status, 409);
+    assert.equal(existsSync(lock), true);
+
+    // A lock left by a writer that is gone reports a pid nothing is running under, and breaking
+    // it removes the directory without opening or altering the session. Moving the engine to a
+    // second session drops its claim; what is left behind stands in for the dead writer's.
+    await server.engine.newSession();
+    await mkdir(lock, { recursive: true });
+    await writeFile(
+      join(lock, "owner.json"),
+      JSON.stringify({
+        pid: 2 ** 22 - 1,
+        hostname: "some-other-host",
+        at: new Date().toISOString(),
+      }),
+    );
+    const stale = (await list()).find((entry) => entry.sessionId === id)!;
+    // Liveness on another host is not observable here, so it is not claimed either way.
+    assert.equal(stale.locked?.live, undefined);
+    const rev = (await (await fetch(`${base}/api/snapshot`, { headers })).json()) as {
+      rev: number;
+    };
+    const broken = await send("/api/sessions/unlock", { rev: rev.rev, sessionId: id });
+    assert.equal(broken.status, 200);
+    assert.equal(existsSync(lock), false);
+    assert.equal((await list()).find((entry) => entry.sessionId === id)?.locked, null);
+    // The session itself survived, so it can simply be resumed.
+    assert.equal(existsSync(join(store.dir(id), "state.json")), true);
+  } finally {
+    await server.close("the test finished");
+    await rm(root, { recursive: true, force: true });
+  }
+});

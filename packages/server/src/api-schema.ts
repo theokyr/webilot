@@ -11,6 +11,9 @@ export const revBody = strict({ ...rev });
 export const createSession = strict({ ...rev, name: label.optional() });
 export const resumeSession = strict({ ...rev, query: label });
 export const copySession = strict({ ...rev, name: label.optional() });
+// A full identifier, never a prefix or a name: unlocking is destructive to another process's
+// claim, and a query that resolved to the wrong session would break the wrong lock.
+export const unlockSession = strict({ ...rev, sessionId: z.string().regex(/^[0-9a-f]{32}$/) });
 export const setName = strict({ ...rev, name: label });
 export const setTask = strict({ ...rev, task: z.string().max(20000) });
 export const setCriteria = strict({ ...rev, criteria: z.array(z.string().max(2000)).max(64) });
