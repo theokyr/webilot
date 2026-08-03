@@ -459,9 +459,12 @@ export async function acceptRaw(raw: string): Promise<boolean> {
     // Byte-exact: no trim, no CRLF normalization, no re-serialization anywhere on this path.
     const result = await post<ReceiveResult>("/api/response/receive", { raw });
     setNotice(
-      result.resolvedStale
-        ? "Reply accepted — it answered an older message than the last one you sent."
-        : "Reply accepted.",
+      [
+        result.resolvedStale
+          ? "Reply accepted — it answered an older message than the last one you sent."
+          : "Reply accepted.",
+        ...result.warnings,
+      ].join(" "),
     );
     return true;
   } catch (cause) {

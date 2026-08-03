@@ -69,3 +69,15 @@ test("engine binds, checks, persists, and explicitly applies a patch", async () 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("the default output budget fits a long-form web-chat reply", () => {
+  // The old 4000 refused ordinary answers on arrival. It is asserted rather than left implicit
+  // because nothing else in the harness would notice the number drifting back down.
+  const store = new SessionStore("/repo", "/repo/.webilot-home");
+  const engine = new Engine("/repo", store, gitRepository, fileContext);
+  assert.equal(engine.maxOutputTokens, 16000);
+  assert.equal(
+    new Engine("/repo", store, gitRepository, fileContext, { maxOutputTokens: 40 }).maxOutputTokens,
+    40,
+  );
+});

@@ -10,7 +10,11 @@ import { z } from "zod";
  */
 const strict = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict();
 
-/** The boundary that refused the candidate, ordered as the receive path evaluates them. */
+/**
+ * The boundary that refused the candidate, ordered as the receive path evaluates them.
+ * `budget` is retired: an over-budget response is now accepted with a warning rather than
+ * refused. It stays in the set so envelopes persisted by earlier sessions still parse.
+ */
 export const REJECTION_STAGES = [
   "frame",
   "json",
@@ -40,7 +44,7 @@ export const REJECTION_CODES = [
   "binding.turn_not_open",
   "binding.digest_mismatch",
   "binding.no_open_turns",
-  // budget
+  // budget — retired, never emitted; kept so older persisted envelopes still parse
   "budget.output_tokens_exceeded",
   // schema
   "schema.unknown_field",

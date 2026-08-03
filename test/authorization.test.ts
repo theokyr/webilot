@@ -156,24 +156,29 @@ test("more distinct files than maxFiles are rejected", async () => {
   }
 });
 
-test("a response beyond maxOutputTokens is rejected before schema validation", async () => {
+test("a response beyond maxOutputTokens is accepted, warned about, and evented", async () => {
   const { root, store, engine } = await fixture({ "a.txt": "old\n" }, { maxOutputTokens: 40 });
   try {
     await engine.setTask("t");
     await engine.addSelection({ path: "a.txt" });
     const { request } = await engine.buildRequest();
-    await assert.rejects(
-      engine.receive(frame(reply(request, [{ type: "note", text: "word ".repeat(200) }]))),
-      /exceeds maxOutputTokens/,
+    // The inference tokens are already spent when these bytes arrive, so an overrun is reported
+    // rather than refused: discarding a complete, valid chain would cost a turn and protect
+    // nothing. The stated budget stays in the request as the size the model was asked to aim for.
+    const result = await engine.receive(
+      frame(reply(request, [{ type: "note", text: "word ".repeat(200) }])),
     );
-    assert.equal(engine.state.activeResponse, undefined);
-    // activeRequest now names the request that authorized an accepted response, so a rejection
-    // leaves it unset; retryability lives in the open-turn set instead.
-    assert.equal(engine.state.activeRequest, undefined);
-    assert.deepEqual(
-      engine.turns().map((t) => [t.turnId, t.attempts]),
-      [[request.turnId, 1]],
-    );
+    assert.equal(result.turnId, request.turnId);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0]!, /against the 40 this turn asked for/);
+    assert.equal(engine.state.activeResponse?.turnId, request.turnId);
+    assert.equal(engine.state.activeRequest?.turnId, request.turnId);
+    // Accepted means resolved: the turn closes rather than staying open for a shorter rewrite.
+    assert.deepEqual(engine.turns(), []);
+    assert.equal(engine.state.lastRejection, undefined);
+    const events = await readFile(join(store.dir(engine.state.sessionId), "events.jsonl"), "utf8");
+    assert.match(events, /"type":"response_over_budget"/);
+    assert.match(events, /"maxOutputTokens":40/);
   } finally {
     await store.release();
     await rm(root, { recursive: true, force: true });

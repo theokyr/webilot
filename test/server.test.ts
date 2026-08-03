@@ -7,6 +7,7 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "../packages/server/src/server.js";
+import { parseArguments } from "../packages/server/src/bin.js";
 import { SessionStore } from "../packages/infra/src/session-store.js";
 
 // The command allowlist is read from the user configuration directory. Pointing at an absent
@@ -269,4 +270,15 @@ test("a lock left by a dead writer can be reported and broken from the console",
     await server.close("the test finished");
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("--max-output-tokens moves the stated budget and refuses a nonsense one", () => {
+  // Unset means the engine default, which is what a request states when no flag is given.
+  assert.equal(parseArguments(["/repo"]).maxOutputTokens, undefined);
+  assert.equal(parseArguments(["/repo", "--max-output-tokens", "32000"]).maxOutputTokens, 32000);
+  for (const value of ["0", "-1", "1.5", "lots"])
+    assert.throws(
+      () => parseArguments(["/repo", "--max-output-tokens", value]),
+      /positive whole number/,
+    );
 });

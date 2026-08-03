@@ -384,7 +384,7 @@ The engine MUST validate in this order:
 4. Parse JSON.
 5. Bind session, turn, and request digest to exactly one open turn.
 6. Load that turn's persisted request, recompute its canonical digest, and evaluate every subsequent constraint against it.
-7. Enforce that request's `maxOutputTokens` against the configured estimator.
+7. Estimate the candidate's size against that request's `maxOutputTokens` using the configured estimator. An overrun MUST be reported to the operator and recorded in the evidence log; it MUST NOT refuse the candidate.
 8. Validate the strict response schema, including status/action relationships.
 9. Combine patch actions in order.
 10. Enforce patch paths and file-count policy from the bound request.
@@ -416,7 +416,7 @@ Each of these refusals MUST carry its own enumerated code and the locally derive
 
 All patch actions in one response are one policy unit. File counts MUST be based on distinct affected paths parsed from the combined diff, not the model's summary. A valid policy check is non-mutating.
 
-The combined UTF-8 patch payload MUST NOT exceed 131,072 bytes. This ceiling and the request's `maxOutputTokens` are acceptance limits, not advisory hints. The UI MUST render the complete combined diff, its affected paths, byte size, and additions/deletions before enabling `/apply`; it MUST clearly distinguish model summaries from locally parsed facts. Policy and Git checks establish framing, authorization, and applicability only. They do not establish that code is benign or correct, and operator review remains the content-safety gate.
+The combined UTF-8 patch payload MUST NOT exceed 131,072 bytes. This ceiling is an acceptance limit, not an advisory hint. The request's `maxOutputTokens` is the opposite: it states the budget the model is asked to aim for, and an answer that exceeds it is accepted with a warning rather than refused. The inference tokens are spent before the candidate reaches the harness, so discarding a complete and otherwise valid response to demand a shorter rewrite costs the operator a turn and protects nothing. The UI MUST render the complete combined diff, its affected paths, byte size, and additions/deletions before enabling `/apply`; it MUST clearly distinguish model summaries from locally parsed facts. Policy and Git checks establish framing, authorization, and applicability only. They do not establish that code is benign or correct, and operator review remains the content-safety gate.
 
 Patch application MUST occur only after explicit operator `/apply` intent following presentation of that review and MUST use Git, not a fuzzy search-and-replace fallback. The result, standard output, standard error, and exit status SHOULD be recorded. Webilot MUST NOT restore, reset, or stash unrelated dirty changes.
 

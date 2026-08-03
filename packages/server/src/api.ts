@@ -549,6 +549,7 @@ export class Api {
         ? {}
         : { message: mutation.value.response.message }),
       actions: mutation.value.response.actions,
+      warnings: mutation.value.warnings,
       ...(mutation.snapshot.patchReview ? { patchReview: mutation.snapshot.patchReview } : {}),
     };
   }

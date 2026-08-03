@@ -114,6 +114,8 @@ export interface ReceiveResult {
   response: ResponseEnvelope;
   turnId: string;
   resolvedStale: boolean;
+  /** Facts about an accepted candidate the operator still needs told, such as an overrun budget. */
+  warnings: string[];
 }
 export type CommandRun = ProcessResult & { truncated: boolean; durationMs: number };
 interface PackedRequest {
@@ -177,7 +179,10 @@ export class Engine {
     options: EngineOptions = {},
   ) {
     this.contextTokens = options.contextTokens ?? 32000;
-    this.maxOutputTokens = options.maxOutputTokens ?? 4000;
+    // A long-form answer from a current web chat routinely runs past ten thousand tokens. The
+    // old 4000 default refused those on arrival, so the number stated to the model is now one
+    // a real reply can meet, and `--max-output-tokens` moves it when a chat's ceiling differs.
+    this.maxOutputTokens = options.maxOutputTokens ?? 16000;
     this.maxFiles = options.maxFiles ?? 5;
     // A cap below one would evict forever, so the floor is part of the option, not a later check.
     this.maxOpenTurns = Math.max(1, options.maxOpenTurns ?? 8);
@@ -727,22 +732,17 @@ export class Engine {
           "harness.request_unreadable",
           `Persisted request ${turnId} does not match its recorded digest`,
         );
+      // The budget is what the request asked the model to aim for, not a reason to destroy work
+      // that already exists. An overrun is reported and evented, never refused: the tokens were
+      // spent before these bytes arrived, and throwing away a complete, valid chain to demand a
+      // partial rewrite costs the operator a whole turn and buys the harness nothing.
+      const warnings: string[] = [];
       const estimated = estimateTokens(repaired.text);
-      if (estimated > request.constraints.maxOutputTokens)
-        throw reject(
-          "budget",
-          "budget.output_tokens_exceeded",
-          "Response exceeds maxOutputTokens",
-          {
-            detail: {
-              estimatedTokens: estimated,
-              maxOutputTokens: request.constraints.maxOutputTokens,
-            },
-            suggestions: [
-              `The candidate is about ${estimated} tokens against a limit of ${request.constraints.maxOutputTokens}. Return status partial with a continuation, carrying only complete actions.`,
-              "Drop restated source, prose, and duplicated context; a response carries the change, not the file.",
-            ],
-          },
+      const budget = request.constraints.maxOutputTokens;
+      const overBudget = estimated > budget;
+      if (overBudget)
+        warnings.push(
+          `Response is about ${estimated} tokens against the ${budget} this turn asked for. It was accepted in full; raise --max-output-tokens if replies keep running long.`,
         );
       const parsed = responseSchema.safeParse(unknown);
       if (!parsed.success) throw schemaRejection(parsed.error);
@@ -834,6 +834,14 @@ export class Engine {
         resolvedStale,
         patchPaths: review?.paths ?? [],
       });
+      // Evented after acceptance so the log records an overrun that was admitted, not one refused.
+      if (overBudget)
+        await this.store.commit(this.state, {
+          type: "response_over_budget",
+          turnId,
+          estimatedTokens: estimated,
+          maxOutputTokens: budget,
+        });
       for (const compaction of compactions)
         await this.store.commit(this.state, {
           type: "compaction_recorded",
@@ -841,7 +849,7 @@ export class Engine {
           sourceTurnId: compaction.sourceTurnId,
           sha256: compaction.sha256,
         });
-      return { response, turnId, resolvedStale };
+      return { response, turnId, resolvedStale, warnings };
     } catch (e) {
       const rejection = asRejection(e);
       if (bound) bound.attempts++;

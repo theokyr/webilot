@@ -194,7 +194,7 @@ A refused candidate leaves every open turn unchanged, so the harness can say wha
 }
 ```
 
-`stage` names the boundary that refused the candidate, in the order the receive path evaluates them: `frame`, `json`, `binding`, `budget`, `schema`, `policy`, `git`, and `harness`. The last means the harness itself failed locally and the model is not being asked to correct anything.
+`stage` names the boundary that refused the candidate, in the order the receive path evaluates them: `frame`, `json`, `binding`, `schema`, `policy`, `git`, and `harness`. `budget` is retired — an over-budget response is accepted with a warning — but remains in the enumeration so envelopes recorded by earlier sessions still parse. The last means the harness itself failed locally and the model is not being asked to correct anything.
 
 `turnId` and `requestDigest` are the identity of the turn that stayed open, so a corrected response repeats them verbatim. Both are `null` when nothing bound; `openTurns` then names every turn that can still be answered, which is the same list the binding diagnostic quotes.
 
@@ -205,7 +205,7 @@ Each entry in `errors` carries an enumerated `code`, the harness's own sentence,
 | `frame` | `frame.not_json_object`, `frame.fence_not_exact`, `frame.truncated` |
 | `json` | `json.parse_failed` |
 | `binding` | `binding.identity_missing`, `binding.session_mismatch`, `binding.turn_not_open`, `binding.digest_mismatch`, `binding.no_open_turns` |
-| `budget` | `budget.output_tokens_exceeded` |
+| `budget` | `budget.output_tokens_exceeded` (retired; never emitted) |
 | `schema` | `schema.unknown_field`, `schema.missing_field`, `schema.invalid_value`, `schema.invalid_combination` |
 | `policy` | `patch.incomplete`, `patch.malformed_diff`, `patch.hunk_counts_mismatch`, `patch.unsupported_change`, `patch.path_unauthorized`, `patch.file_count_exceeded`, `patch.size_exceeded`, `patch.empty`, `compaction.turn_not_supplied` |
 | `git` | `git.apply_failed` |
@@ -231,6 +231,8 @@ If repair occurs, Webilot saves the candidate separately and records repair code
 ## Token Policy
 
 Response capacity and protocol overhead are reserved before tasks, skills, and source context are packed. Context items are included whole in priority order or omitted whole; Webilot never truncates a skill, source excerpt, or JSON envelope to meet a budget.
+
+`maxOutputTokens` defaults to 16,000 and is set per harness invocation with `--max-output-tokens`. It is the size the request asks the model to stay within, not a gate the answer must pass: a longer response is accepted in full, the operator is warned, and a `response_over_budget` event records the estimate alongside the stated limit.
 
 ## Safety Policy
 

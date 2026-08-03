@@ -252,6 +252,7 @@ export async function runUi(engine: Engine): Promise<void> {
           stdout.write(
             `Bound turn ${r.turnId}${r.resolvedStale ? ", a stale resolution: a newer turn is still open" : ""}.\nAccepted ${r.response.status}: ${r.response.summary}\n`,
           );
+          for (const warning of r.warnings) stdout.write(`webilot: ${warning}\n`);
           // Model prose addressed to the operator, labelled as what it is.
           if (r.response.message)
             stdout.write(`Message, from web chat and untrusted:\n${r.response.message}\n`);

@@ -28,19 +28,23 @@ interface Arguments {
   response?: string;
   acceptanceCriteria: string[];
   allowCommands: boolean;
+  maxOutputTokens?: number;
 }
 
 const usage = `Usage:
   webilot <repository> [--resume <name-or-id>] [--allow-commands]
+    [--max-output-tokens <n>]
   webilot <repository> --task <text> [--session <name>] [--template <id>]
     [--context <path[:range],...>] [--skill-files <directory,...>]
     [--skills <name,...>] [--acceptance-criteria <criterion,...>]
-    [--response <file|->]
+    [--response <file|->] [--max-output-tokens <n>]
 
 Every invocation creates a fresh session unless --resume names an existing one; a session is
 never resumed implicitly. With --task, the request is written to stdout. Use --response - to
 keep the process open, read a response from stdin, and validate it. --allow-commands offers
-the user-configured allowlist and nothing else; every invocation still needs its own approval.`;
+the user-configured allowlist and nothing else; every invocation still needs its own approval.
+--max-output-tokens (default 16000) is the response budget stated in the request; a longer
+reply is still accepted, with a warning.`;
 
 function values(value: string): string[] {
   return value
@@ -83,7 +87,12 @@ export function parseArguments(argv: string[]): Arguments {
     else if (flag === "--acceptance-criteria")
       parsed.acceptanceCriteria.push(...values(take(flag)));
     else if (flag === "--response") parsed.response = take(flag);
-    else if (flag === "--allow-commands") parsed.allowCommands = true;
+    else if (flag === "--max-output-tokens") {
+      const budget = Number(take(flag));
+      if (!Number.isSafeInteger(budget) || budget < 1)
+        throw new Error(`--max-output-tokens must be a positive whole number\n${usage}`);
+      parsed.maxOutputTokens = budget;
+    } else if (flag === "--allow-commands") parsed.allowCommands = true;
     else if (flag === "--help" || flag === "-h") throw new Error(usage);
     else throw new Error(`Unknown option: ${flag}\n${usage}`);
   }
@@ -140,6 +149,7 @@ export async function main(
     skillRoots: args.skillRoots,
     allowCommands: args.allowCommands,
     commandAllowlist: await commandAllowlist(args.repository),
+    ...(args.maxOutputTokens === undefined ? {} : { maxOutputTokens: args.maxOutputTokens }),
   });
   await engine.open(args.resume, args.session);
   const cleanup = async () => engine.store.release();
@@ -169,6 +179,7 @@ export async function main(
       const raw =
         args.response === "-" ? await readStdin() : await readFile(resolve(args.response), "utf8");
       const accepted = await engine.receive(raw);
+      for (const warning of accepted.warnings) await write(streams.stderr, `webilot: ${warning}\n`);
       await write(
         streams.stderr,
         `${JSON.stringify({ sessionId: engine.state.sessionId, ...accepted })}\n`,

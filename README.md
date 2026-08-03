@@ -96,6 +96,8 @@ Request JSON is written to stdout. `--response response.txt` validates a saved c
 
 `--allow-commands` offers the user-configured allowlist and nothing else; every invocation still needs its own approval.
 
+`--max-output-tokens <n>` sets the response budget the request states, and defaults to 16000. It is the size the model is asked to aim for, not a gate the reply has to pass: a longer answer is accepted in full and the overrun is reported on stderr and recorded in the evidence log. The inference tokens were spent before the candidate reached your machine, so a complete and otherwise valid response is never thrown away to demand a shorter rewrite.
+
 Library consumers can import `createWebilot` from `@webilot/infra`. It creates a fresh durable session and returns the UI-independent core engine. `@webilot/domain` and `@webilot/core` expose schemas, state types, ports, request/response orchestration, patch checking, and explicit application without CLI or TUI dependencies.
 
 ### Visual Studio proof of concept
@@ -125,7 +127,7 @@ Open that exact URL. The `#t=` fragment is the console's bearer token: 32 random
 
 The server binds `127.0.0.1` explicitly. It is not reachable from the LAN, it rejects any request whose `Host` header is not the loopback address it is serving, it uses no cookies, and the page it serves runs under a content-security policy that permits no inline script. Starting the server creates no session: one server process serves one repository and holds at most one locked session, and that session is created or resumed only when you ask for it.
 
-Useful flags: `--port <n>` (`--port 0` chooses a free port and prints it), `--open` to launch the browser, and `--allow-commands` to enable local command execution, which is off by default. Use `npm run web:dev -- .` to rebuild and restart on change.
+Useful flags: `--port <n>` (`--port 0` chooses a free port and prints it), `--open` to launch the browser, `--allow-commands` to enable local command execution, which is off by default, and `--max-output-tokens <n>` to move the stated response budget from its 16000 default. Use `npm run web:dev -- .` to rebuild and restart on change.
 
 The console reads as a chat. A list of chats on the left switches sessions in one click; a transcript in the middle shows what you sent and what came back, with every action rendered separately; and a composer at the bottom is where you type. The ＋ button beside the box attaches everything a message can carry — files and line ranges, skills, acceptance criteria, the system prompt, the answer style — and a size estimate sits above the box so you can see what the next message costs before you send it. Sending copies the request to your clipboard; the box then turns into somewhere to paste the reply, and accepting it validates the reply against the message it answers. Nothing is transmitted from the console: the browser owns the clipboard, and the server never reads or writes it.
 

@@ -365,7 +365,7 @@ class WebilotController implements vscode.Disposable {
         : [];
       this.binding = { turnId: result.turnId, stale: result.resolvedStale, dropped };
       await vscode.window.showInformationMessage(
-        `Bound turn ${result.turnId}${result.resolvedStale ? " — stale resolution: a newer turn is still open" : ""}. Accepted ${result.response.status}.`,
+        `Bound turn ${result.turnId}${result.resolvedStale ? " — stale resolution: a newer turn is still open" : ""}. Accepted ${result.response.status}.${result.warnings.length ? ` ${result.warnings.join(" ")}` : ""}`,
       );
       return;
     }

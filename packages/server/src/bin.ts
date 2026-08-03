@@ -14,14 +14,18 @@ interface Arguments {
   allowCommands: boolean;
   skillRoots: string[];
   tokenFile?: string;
+  maxOutputTokens?: number;
 }
 
 const usage = `Usage:
   webilot-web <repository> [--port <n>] [--host <127.0.0.1|::1>] [--open]
     [--skill-files <directory,...>] [--allow-commands] [--token-file <path>]
+    [--max-output-tokens <n>]
 
 Serves the local web console on loopback only. Starting the server creates no session and
 locks nothing; a session is created or resumed by an explicit action in the console.
+--max-output-tokens (default 16000) is the response budget stated in the request; a longer
+reply is still accepted, with a warning.
 --allow-commands enables POST /api/asks/:id/run against the allowlist in
 \${XDG_CONFIG_HOME:-~/.config}/webilot/commands.json. Webilot does not sandbox: an approved
 command runs with your privileges in the repository root and can read the whole repository.`;
@@ -67,7 +71,12 @@ export function parseArguments(argv: string[]): Arguments {
     else if (flag === "--skill-files")
       parsed.skillRoots.push(...values(take(flag)).map((path) => resolve(path)));
     else if (flag === "--token-file") parsed.tokenFile = resolve(take(flag));
-    else if (flag === "--help" || flag === "-h") throw new Error(usage);
+    else if (flag === "--max-output-tokens") {
+      const budget = Number(take(flag));
+      if (!Number.isSafeInteger(budget) || budget < 1)
+        throw new Error(`--max-output-tokens must be a positive whole number\n${usage}`);
+      parsed.maxOutputTokens = budget;
+    } else if (flag === "--help" || flag === "-h") throw new Error(usage);
     else throw new Error(`Unknown option: ${flag}\n${usage}`);
   }
   return parsed;
@@ -124,6 +133,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     port: args.port,
     allowCommands: args.allowCommands,
     skillRoots: args.skillRoots,
+    ...(args.maxOutputTokens === undefined ? {} : { maxOutputTokens: args.maxOutputTokens }),
     onExit: () => process.exit(0),
   });
   // Covers every remaining exit path, so a session is never left holding a lock that only

@@ -149,3 +149,14 @@ test("template arguments reject inherited object keys", () => {
     assert.throws(() => parseArguments(["/repo", "--template", value]), /Unknown template/);
   assert.equal(parseArguments(["/repo", "--template", "implementer"]).template, "implement");
 });
+
+test("--max-output-tokens moves the stated budget and refuses a nonsense one", () => {
+  // Unset means the engine default, which is what a request states when no flag is given.
+  assert.equal(parseArguments(["/repo"]).maxOutputTokens, undefined);
+  assert.equal(parseArguments(["/repo", "--max-output-tokens", "32000"]).maxOutputTokens, 32000);
+  for (const value of ["0", "-1", "1.5", "lots"])
+    assert.throws(
+      () => parseArguments(["/repo", "--max-output-tokens", value]),
+      /positive whole number/,
+    );
+});

@@ -220,6 +220,8 @@ export interface ReceiveResult extends MutationResult {
   summary: string;
   message?: string;
   actions: ResponseAction[];
+  /** Facts about the accepted candidate, such as a reply that ran past its stated budget. */
+  warnings: string[];
   patchReview?: PatchReview;
 }
 /**

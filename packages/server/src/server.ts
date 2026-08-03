@@ -29,6 +29,8 @@ export interface ServerOptions {
   token?: string;
   allowCommands?: boolean;
   skillRoots?: string[];
+  /** The response budget stated in each request. Default 16000; an overrun warns, never refuses. */
+  maxOutputTokens?: number;
   webRoot?: string;
   /** Called after a shutdown initiated from POST /api/shutdown has completed. */
   onExit?: () => void;
@@ -108,6 +110,7 @@ export async function createServer(options: ServerOptions): Promise<WebServer> {
     skillRoots: options.skillRoots ?? [],
     commandAllowlist,
     allowCommands: options.allowCommands === true,
+    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
     runner: processRunner,
   });
   const token = options.token ?? randomBytes(32).toString("base64url");
