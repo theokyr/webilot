@@ -5,6 +5,7 @@ import {
   selectionLabel,
 } from "./context.js";
 import { inspectArgv } from "./command-policy.js";
+import { reject, type ProtocolRejection } from "./rejection.js";
 import type {
   AskEntry,
   ContextAsk,
@@ -137,10 +138,24 @@ export function refusalItem(ledger: AskEntry[], index: number): ContextItem | un
   };
 }
 
-export function validateCoveredTurns(claimed: string[], supplied: string[]): string | undefined {
+export function validateCoveredTurns(
+  claimed: string[],
+  supplied: string[],
+): ProtocolRejection | undefined {
   const have = new Set(supplied);
   const missing = claimed.find((turnId) => !have.has(turnId));
-  return missing === undefined
-    ? undefined
-    : `Compaction claims turn ${missing}, which was not supplied in the packed turn history`;
+  if (missing === undefined) return undefined;
+  return reject(
+    "policy",
+    "compaction.turn_not_supplied",
+    `Compaction claims turn ${missing}, which was not supplied in the packed turn history`,
+    {
+      detail: { claimed, supplied },
+      suggestions: [
+        supplied.length
+          ? `coveredTurns may name only the turns packed as history evidence: ${supplied.join(", ")}. Remove ${missing}.`
+          : "No turn history was packed for this turn, so no compaction can be claimed. Return a note action instead.",
+      ],
+    },
+  );
 }

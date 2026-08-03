@@ -8,5 +8,6 @@ export * from "./engine.js";
 export * from "./handoff.js";
 export * from "./patch-policy.js";
 export * from "./ports.js";
+export * from "./rejection.js";
 export * from "./templates.js";
 export * from "./transport.js";

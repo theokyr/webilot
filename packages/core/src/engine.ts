@@ -10,6 +10,17 @@ import { MAX_SYSTEM_PROMPT_CHARS, templates } from "./templates.js";
 import { decodeFrame, nearMisses, repairTransport } from "./transport.js";
 import { inspectPatch } from "./patch-policy.js";
 import {
+  asRejection,
+  bindingRejection,
+  frameRejection,
+  gitRejection,
+  parseRejection,
+  reject,
+  rejectionContextItem,
+  rejectionEnvelope,
+  schemaRejection,
+} from "./rejection.js";
+import {
   handoffContextItem,
   renderHandoff,
   type HandoffInput,
@@ -43,6 +54,7 @@ import type {
   Compaction,
   OpenTurn,
   Refusal,
+  RejectionEnvelope,
   SessionEvent,
   SessionState,
   SourceSelection,
@@ -314,6 +326,7 @@ export class Engine {
     if (index < 0) throw new Error(`Turn is not open: ${turnId}`);
     this.state.openTurns.splice(index, 1);
     this.retarget(turnId);
+    if (this.state.lastRejection?.turnId === turnId) delete this.state.lastRejection;
     await this.store.commit(this.state, {
       type: "turn_discarded",
       turnId,
@@ -455,6 +468,13 @@ export class Engine {
       items.push(refusals);
       required.add(refusals.id);
     }
+    // A model that never saw the rejection notice still learns what the harness refused, and a
+    // model that did sees it once more. It is dropped as soon as its turn resolves.
+    const refused = this.state.lastRejection && rejectionContextItem(this.state.lastRejection, i++);
+    if (refused) {
+      items.push(refused);
+      required.add(refused.id);
+    }
     for (const entry of this.state.askLedger)
       if (entry.kind === "command" && entry.status === "answered")
         items.push(await this.commandItem(entry, i++));
@@ -584,6 +604,7 @@ export class Engine {
     await this.store.artifact(this.state.sessionId, `${turnId}_request.json`, json);
     while (this.state.openTurns.length >= this.maxOpenTurns) {
       const gone = this.state.openTurns.shift()!;
+      if (this.state.lastRejection?.turnId === gone.turnId) delete this.state.lastRejection;
       warnings.push(
         `Expired open turn ${gone.turnId}: no more than ${this.maxOpenTurns} turns may be open at once`,
       );
@@ -656,14 +677,22 @@ export class Engine {
     });
     let bound: OpenTurn | undefined;
     try {
-      const decoded = decodeFrame(raw);
+      let decoded: string;
+      try {
+        decoded = decodeFrame(raw);
+      } catch {
+        throw frameRejection(raw);
+      }
       const repaired = repairTransport(decoded);
       let unknown: unknown;
       try {
         unknown = JSON.parse(repaired.text);
       } catch (e) {
-        throw new Error(
-          `JSON parse failed: ${(e as Error).message}; recognized repairs=${repaired.repairs.length}; near-misses=${nearMisses(decoded).join(",") || "none"}`,
+        throw parseRejection(
+          e as Error,
+          repaired.text,
+          repaired.repairs.length,
+          nearMisses(decoded),
         );
       }
       // Binding compares three untrusted strings against values the harness already holds, so it
@@ -675,14 +704,7 @@ export class Engine {
           claim.turnId === t.turnId &&
           claim.requestDigest === t.requestDigest,
       );
-      if (!bound)
-        throw new Error(
-          `Response identity does not match an open turn; ${
-            this.state.openTurns.length
-              ? `open turns are ${this.state.openTurns.map((t) => t.turnId).join(", ")}`
-              : "no turns are open"
-          }`,
-        );
+      if (!bound) throw bindingRejection(claim, sessionId, this.state.openTurns);
       const turnId = bound.turnId;
       await this.store.artifact(sessionId, `${turnId}_response.raw.txt`, raw);
       if (repaired.repairs.length) {
@@ -700,17 +722,47 @@ export class Engine {
       );
       const { requestDigest, ...rest } = request;
       if (sha256(canonicalize(rest)) !== requestDigest || requestDigest !== bound.requestDigest)
-        throw new Error(`Persisted request ${turnId} does not match its recorded digest`);
-      if (estimateTokens(repaired.text) > request.constraints.maxOutputTokens)
-        throw new Error("Response exceeds maxOutputTokens");
-      const response = responseSchema.parse(unknown);
+        throw reject(
+          "harness",
+          "harness.request_unreadable",
+          `Persisted request ${turnId} does not match its recorded digest`,
+        );
+      const estimated = estimateTokens(repaired.text);
+      if (estimated > request.constraints.maxOutputTokens)
+        throw reject(
+          "budget",
+          "budget.output_tokens_exceeded",
+          "Response exceeds maxOutputTokens",
+          {
+            detail: {
+              estimatedTokens: estimated,
+              maxOutputTokens: request.constraints.maxOutputTokens,
+            },
+            suggestions: [
+              `The candidate is about ${estimated} tokens against a limit of ${request.constraints.maxOutputTokens}. Return status partial with a continuation, carrying only complete actions.`,
+              "Drop restated source, prose, and duplicated context; a response carries the change, not the file.",
+            ],
+          },
+        );
+      const parsed = responseSchema.safeParse(unknown);
+      if (!parsed.success) throw schemaRejection(parsed.error);
+      const response = parsed.data;
       const patch = response.actions
         .filter((a) => a.type === "patch")
         .map((a) => {
           // Concatenating a diff that lost its final newline would fuse its last line
           // onto the next action's header, so each segment must be complete on its own.
           if (!a.unifiedDiff.endsWith("\n"))
-            throw new Error("Patch action is incomplete: missing final newline");
+            throw reject(
+              "policy",
+              "patch.incomplete",
+              "Patch action is incomplete: missing final newline",
+              {
+                suggestions: [
+                  "End every unifiedDiff string with a \\n escape. Several patch actions are concatenated in order, so a diff missing its last newline would fuse onto the next one.",
+                ],
+              },
+            );
           return a.unifiedDiff;
         })
         .join("");
@@ -725,8 +777,7 @@ export class Engine {
         // state the check never saw.
         const fingerprints = await this.repository.fingerprintPaths(this.root, facts.paths);
         const checked = await this.repository.checkPatch(this.root, patch);
-        if (checked.code)
-          throw new Error(`git apply check failed (${checked.code}): ${checked.stderr.trim()}`);
+        if (checked.code) throw gitRejection(checked.code, checked.stderr);
         review = { ...facts, fingerprints, checkedAt: new Date().toISOString() };
       }
       // Reading a generated label to police a claim can only refuse one, never authorize one.
@@ -742,7 +793,7 @@ export class Engine {
           resolutions.push(resolveCommandAsk(turnId, index, action));
         else if (action.type === "compaction") {
           const error = validateCoveredTurns(action.coveredTurns, supplied);
-          if (error) throw new Error(error);
+          if (error) throw error;
           compactions.push({
             throughTurnId: action.coveredTurns.reduce((a, b) => (Number(b) > Number(a) ? b : a)),
             sourceTurnId: turnId,
@@ -773,6 +824,9 @@ export class Engine {
       }
       this.state.askLedger.push(...resolutions.map((r) => r.entry));
       this.state.compactions.push(...compactions);
+      // The turn is resolved, so the refusal it was carrying can no longer help anyone.
+      if (this.state.lastRejection?.turnId === turnId || !this.state.lastRejection?.turnId)
+        delete this.state.lastRejection;
       await this.store.commit(this.state, {
         type: "response_accepted",
         turnId,
@@ -789,14 +843,74 @@ export class Engine {
         });
       return { response, turnId, resolvedStale };
     } catch (e) {
+      const rejection = asRejection(e);
       if (bound) bound.attempts++;
+      const envelope = rejectionEnvelope(rejection, {
+        sessionId,
+        ...(bound ? { turnId: bound.turnId, requestDigest: bound.requestDigest } : {}),
+        openTurns: this.state.openTurns,
+      });
+      // A turn artifact rather than an inbox entry: inbox/ holds the operator's raw bytes and
+      // nothing this process authored. Every rejection is already enumerated in the event log
+      // with its stage and codes; this is the latest one in full, for the notice.
+      await this.store.artifact(
+        sessionId,
+        `${bound ? bound.turnId : "unbound"}_rejection.json`,
+        serialize(envelope),
+      );
+      this.state.lastRejection = {
+        ...(bound ? { turnId: bound.turnId } : {}),
+        at: new Date().toISOString(),
+        envelope,
+      };
       await this.store.commit(this.state, {
         type: "response_rejected",
         ...(bound ? { boundTurnId: bound.turnId } : {}),
-        error: (e as Error).message,
+        stage: rejection.stage,
+        codes: rejection.issues.map((issue) => issue.code),
+        error: rejection.message,
       });
-      throw e;
+      throw rejection;
     }
+  }
+  /**
+   * The copyable refusal. It is derived from the stored diagnostic rather than recomputed, so
+   * what the model is told is exactly what the harness recorded, and it advances no turn.
+   */
+  async copyRejection(): Promise<{
+    json: string;
+    envelope: RejectionEnvelope;
+    bytes: number;
+    secretWarnings: string[];
+  }> {
+    const stored = this.state.lastRejection;
+    if (!stored) throw new Error("There is no rejection to copy");
+    const json = serializeRequest(stored.envelope);
+    const warnings = secretWarnings(json);
+    await this.store.commit(this.state, {
+      type: "rejection_disclosed",
+      ...(stored.turnId ? { turnId: stored.turnId } : {}),
+      stage: stored.envelope.stage,
+      codes: stored.envelope.errors.map((error) => error.code),
+      bytes: Buffer.byteLength(json),
+      secretWarnings: warnings,
+    });
+    return {
+      json,
+      envelope: stored.envelope,
+      bytes: Buffer.byteLength(json),
+      secretWarnings: warnings,
+    };
+  }
+  /** Drops a stored refusal the operator no longer wants carried into the next request. */
+  async clearRejection(): Promise<void> {
+    if (!this.state.lastRejection) throw new Error("There is no rejection to clear");
+    const turnId = this.state.lastRejection.turnId;
+    delete this.state.lastRejection;
+    await this.store.commit(this.state, {
+      type: "rejection_cleared",
+      ...(turnId ? { turnId } : {}),
+    });
   }
   private ask(id: string): AskEntry {
     const entry = this.state.askLedger.find((e) => e.id === id);

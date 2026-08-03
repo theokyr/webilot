@@ -1,4 +1,5 @@
 import type { RequestEnvelope, ResponseEnvelope } from "./protocol.js";
+import type { StoredRejection } from "./rejection.js";
 
 export type TemplateId = "implement" | "investigate" | "repair-patch" | "review" | "compact";
 export interface SourceSelection {
@@ -83,6 +84,8 @@ export interface SessionState {
   openTurns: OpenTurn[];
   activeTurnId?: string;
   askLedger: AskEntry[];
+  /** The refusal a still-open turn last received. Absent in projections written before it existed. */
+  lastRejection?: StoredRejection;
   compactions: Compaction[];
   handoff?: { armed: true; throughTurnId?: string };
   /** Local operator affordance; never enters a protocol envelope. */
