@@ -150,6 +150,16 @@ test("template arguments reject inherited object keys", () => {
   assert.equal(parseArguments(["/repo", "--template", "implementer"]).template, "implement");
 });
 
+test("an omitted repository is the current working directory", () => {
+  assert.equal(parseArguments([]).repository, process.cwd());
+  assert.equal(parseArguments(["--allow-commands"]).repository, process.cwd());
+  assert.equal(parseArguments(["--allow-commands"]).allowCommands, true);
+  // A flag is never eaten as the pathspec, so a typo still names itself.
+  assert.throws(() => parseArguments(["--nope"]), /Unknown option: --nope/);
+  assert.throws(() => parseArguments(["--help"]), /Usage:/);
+  assert.equal(parseArguments(["/repo"]).repository, "/repo");
+});
+
 test("--max-output-tokens moves the stated budget and refuses a nonsense one", () => {
   // Unset means the engine default, which is what a request states when no flag is given.
   assert.equal(parseArguments(["/repo"]).maxOutputTokens, undefined);

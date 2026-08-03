@@ -32,14 +32,14 @@ interface Arguments {
 }
 
 const usage = `Usage:
-  webilot <repository> [--resume <name-or-id>] [--allow-commands]
+  webilot [repository] [--resume <name-or-id>] [--allow-commands]
     [--max-output-tokens <n>]
-  webilot <repository> --task <text> [--session <name>] [--template <id>]
+  webilot [repository] --task <text> [--session <name>] [--template <id>]
     [--context <path[:range],...>] [--skill-files <directory,...>]
     [--skills <name,...>] [--acceptance-criteria <criterion,...>]
     [--response <file|->] [--max-output-tokens <n>]
 
-Every invocation creates a fresh session unless --resume names an existing one; a session is
+The repository defaults to the current working directory. Every invocation creates a fresh session unless --resume names an existing one; a session is
 never resumed implicitly. With --task, the request is written to stdout. Use --response - to
 keep the process open, read a response from stdin, and validate it. --allow-commands offers
 the user-configured allowlist and nothing else; every invocation still needs its own approval.
@@ -54,8 +54,9 @@ function values(value: string): string[] {
 }
 
 export function parseArguments(argv: string[]): Arguments {
-  const repository = argv.shift();
-  if (!repository || repository.startsWith("--")) throw new Error(usage);
+  // A leading pathspec is optional: with none, the invocation is about the directory the
+  // operator is standing in. Flags are never consumed as one, so a typo stays an unknown option.
+  const repository = !argv[0] || argv[0].startsWith("--") ? process.cwd() : argv.shift()!;
   const parsed: Arguments = {
     repository,
     context: [],

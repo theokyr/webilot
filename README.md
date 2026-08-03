@@ -73,6 +73,8 @@ npm link
 webilot C:\path\to\repository
 ```
 
+The repository argument is optional: with none, both `webilot` and `webilot-web` operate on the current working directory, so running `webilot` from inside a checkout is the same as naming it.
+
 A terminal or programmatic invocation starts a fresh session unless `--resume` names an existing one. Give a new session a local name with:
 
 ```sh

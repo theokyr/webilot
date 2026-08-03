@@ -18,10 +18,11 @@ interface Arguments {
 }
 
 const usage = `Usage:
-  webilot-web <repository> [--port <n>] [--host <127.0.0.1|::1>] [--open]
+  webilot-web [repository] [--port <n>] [--host <127.0.0.1|::1>] [--open]
     [--skill-files <directory,...>] [--allow-commands] [--token-file <path>]
     [--max-output-tokens <n>]
 
+The repository defaults to the current working directory.
 Serves the local web console on loopback only. Starting the server creates no session and
 locks nothing; a session is created or resumed by an explicit action in the console.
 --max-output-tokens (default 16000) is the response budget stated in the request; a longer
@@ -38,8 +39,9 @@ function values(value: string): string[] {
 }
 
 export function parseArguments(argv: string[]): Arguments {
-  const repository = argv.shift();
-  if (!repository || repository.startsWith("--")) throw new Error(usage);
+  // A leading pathspec is optional: with none, the invocation is about the directory the
+  // operator is standing in. Flags are never consumed as one, so a typo stays an unknown option.
+  const repository = !argv[0] || argv[0].startsWith("--") ? process.cwd() : argv.shift()!;
   const parsed: Arguments = {
     repository,
     host: "127.0.0.1",
