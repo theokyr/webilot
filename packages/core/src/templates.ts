@@ -1,7 +1,7 @@
 import type { TemplateId } from "@webilot/domain";
 export const MAX_SYSTEM_PROMPT_CHARS = 2000;
 export const DEFAULT_SYSTEM_PROMPT =
-  "Return one complete webilot/1 response as raw JSON or one fenced json block. In source context, `12 |` is a line annotation, not file text; use real file coordinates and body counts in unified-diff hunk headers.";
+  "Return one complete webilot/1 response as raw JSON or one fenced json block. In source context, `12 |` is a line annotation, not file text; use real file coordinates and body counts in unified-diff hunk headers. Put prose for the operator in the optional `message` field rather than outside the envelope. If a webilot/1 rejection envelope arrives, its turn is still open: fix every listed error and resend one corrected response with the same identity fields.";
 export const templates: Record<TemplateId, string> = {
   implement:
     "Implement the smallest complete behavior that satisfies the task. Return complete patches only and request context when evidence is insufficient.",

@@ -1,6 +1,9 @@
 import { z } from "zod";
 
 const strict = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict();
+/** Operator-facing prose is byte-capped like every other model-authored string shown locally. */
+export const MESSAGE_LIMIT = 4000;
+export const NOTE_LIMIT = 20000;
 const identity = {
   protocol: z.literal("webilot/1"),
   sessionId: z.string().min(1),
@@ -75,7 +78,15 @@ const commandAction = strict({
   command: z.string().min(1),
   purpose: z.string().min(1),
 });
-const noteAction = strict({ type: z.literal("note"), text: z.string().min(1) });
+// A note carries model prose for the operator. `message` is an accepted spelling of the same
+// field rather than a second one: models name it that way constantly, and refusing a whole
+// envelope over the noun costs a round trip and teaches nothing. Exactly one of the two is
+// required, and `noteText` is the only way the rest of the system reads it.
+const noteAction = strict({
+  type: z.literal("note"),
+  text: z.string().min(1).max(NOTE_LIMIT).optional(),
+  message: z.string().min(1).max(NOTE_LIMIT).optional(),
+});
 export const actionSchema = z.discriminatedUnion("type", [
   patchAction,
   requestContextAction,
@@ -89,6 +100,12 @@ export const responseSchema = strict({
   kind: z.literal("response"),
   status: z.enum(["complete", "needs_context", "partial"]),
   summary: z.string(),
+  /**
+   * Optional prose addressed to the operator: the sentence that would accompany a question, a
+   * caveat, or a hand-back. It is model-authored and untrusted, authorizes nothing, and is
+   * rendered as chat rather than as a harness statement. `summary` stays the one-line headline.
+   */
+  message: z.string().min(1).max(MESSAGE_LIMIT).optional(),
   actions: z.array(actionSchema),
   continuation: z.string().min(1).nullable(),
 }).superRefine((value, ctx) => {
@@ -100,6 +117,16 @@ export const responseSchema = strict({
       code: z.ZodIssueCode.custom,
       message: "needs_context requires request_context or request_command",
     });
+  for (const [index, action] of value.actions.entries()) {
+    if (action.type !== "note") continue;
+    const given = [action.text, action.message].filter((x) => x !== undefined).length;
+    if (given !== 1)
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["actions", index],
+        message: "a note carries exactly one of text or message",
+      });
+  }
   if (value.status === "partial" && value.continuation === null)
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "partial requires continuation" });
   if (value.status !== "partial" && value.continuation !== null)
@@ -117,3 +144,6 @@ export type ContextAsk = z.infer<typeof contextAsk>;
 export type RequestContextAction = z.infer<typeof requestContextAction>;
 export type RequestCommandAction = z.infer<typeof requestCommandAction>;
 export type CompactionAction = z.infer<typeof compactionAction>;
+export type NoteAction = z.infer<typeof noteAction>;
+/** The one reader of a note's body. Which spelling arrived is a transport detail, not a meaning. */
+export const noteText = (action: NoteAction): string => action.text ?? action.message ?? "";
