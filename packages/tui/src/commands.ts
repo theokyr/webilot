@@ -31,6 +31,7 @@ export const HELP = `
 /label <turn> <text>         name a turn's destination chat
 /discard <turn> [reason]     drop an open turn
 /receive                     import and validate clipboard response
+/rejection [copy|clear]      show, hand back, or drop the last refusal diagnostic
 /asks                        list the ask ledger grouped by status
 /grant <id> [path[:range]]   grant a context ask, optionally narrowed
 /deny <id> <refusal>         refuse an ask with a typed refusal code

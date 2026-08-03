@@ -43,7 +43,37 @@ export type ResponseAction =
     }
   | { type: "compaction"; digest: string; coveredTurns: string[] }
   | { type: "suggest_command"; command: string; purpose: string }
-  | { type: "note"; text: string };
+  /** Exactly one of `text` and `message` is present; read it with the two-branch fallback. */
+  | { type: "note"; text?: string | undefined; message?: string | undefined };
+
+/** The boundary that refused a candidate response, ordered as the receive path evaluates them. */
+export type RejectionStage =
+  "frame" | "json" | "binding" | "budget" | "schema" | "policy" | "git" | "harness";
+export interface RejectionIssue {
+  /** Enumerated by the harness. Branch on it; never parse the message. */
+  code: string;
+  message: string;
+  detail?: Record<string, string | number | string[]> | undefined;
+  /** Empty when the harness could not derive a correction it was confident about. */
+  suggestions: string[];
+}
+/** The copyable `webilot/1` rejection envelope, exactly as it is handed to the chat. */
+export interface RejectionEnvelope {
+  protocol: "webilot/1";
+  kind: "rejection";
+  sessionId: string;
+  turnId: string | null;
+  requestDigest: string | null;
+  stage: RejectionStage;
+  errors: RejectionIssue[];
+  openTurns: Array<{ turnId: string; requestDigest: string }>;
+  retry: string;
+}
+export interface StoredRejection {
+  turnId?: string;
+  at: string;
+  envelope: RejectionEnvelope;
+}
 
 export interface Selection {
   /** 1-based, and the value POST /api/context/remove accepts. */
@@ -101,6 +131,8 @@ export interface AcceptedResponse {
   turnId: string;
   status: ResponseStatus;
   summary: string;
+  /** Model prose addressed to the operator. Render it as chat, and as untrusted. */
+  message?: string;
   actions: ResponseAction[];
   resolvedStale: boolean;
 }
@@ -146,6 +178,8 @@ export interface Snapshot {
   compactions: CompactionRef[];
   handoffArmed: boolean;
   continuation?: { turnId: string };
+  /** The refusal a still-open turn last received, and the notice the operator may hand back. */
+  rejection?: StoredRejection;
 }
 
 export interface MutationResult {
@@ -184,8 +218,20 @@ export interface ReceiveResult extends MutationResult {
   resolvedStale: boolean;
   status: ResponseStatus;
   summary: string;
+  message?: string;
   actions: ResponseAction[];
   patchReview?: PatchReview;
+}
+/**
+ * POST /api/response/rejection/copy. Hands back the stored refusal for pasting into the chat,
+ * and records one `rejection_disclosed` per call, which is why the route is not a GET.
+ */
+export interface RejectionCopyResult extends MutationResult {
+  /** The exact bytes to paste into the web chat. */
+  json: string;
+  envelope: RejectionEnvelope;
+  bytes: number;
+  secretWarnings: string[];
 }
 export interface CommandResult extends MutationResult {
   code: number;
@@ -378,6 +424,11 @@ export interface ErrorBody {
   message: string;
   /** Present on `stale`: the revision the server is actually at. */
   rev?: number;
+  /**
+   * Present on `rejected`: the same envelope the operator may hand back to the chat. Read the
+   * stage and the codes from here rather than matching the message.
+   */
+  rejection?: RejectionEnvelope;
 }
 
 export type StreamEventName = "snapshot" | "event" | "desync" | "bye";

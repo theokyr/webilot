@@ -84,6 +84,7 @@ export function toSnapshot(engine: Engine, view: SnapshotView): Snapshot {
             turnId: response.turnId,
             status: response.status,
             summary: response.summary,
+            ...(response.message === undefined ? {} : { message: response.message }),
             actions: response.actions,
             resolvedStale: view.resolvedStale,
           },
@@ -100,5 +101,21 @@ export function toSnapshot(engine: Engine, view: SnapshotView): Snapshot {
     })),
     handoffArmed: state.handoff?.armed === true,
     ...(state.continuation ? { continuation: { turnId: state.continuation.turnId } } : {}),
+    ...(state.lastRejection
+      ? {
+          rejection: {
+            ...(state.lastRejection.turnId ? { turnId: state.lastRejection.turnId } : {}),
+            at: state.lastRejection.at,
+            envelope: {
+              ...state.lastRejection.envelope,
+              errors: state.lastRejection.envelope.errors.map((error) => ({
+                ...error,
+                suggestions: [...error.suggestions],
+              })),
+              openTurns: state.lastRejection.envelope.openTurns.map((turn) => ({ ...turn })),
+            },
+          },
+        }
+      : {}),
   };
 }

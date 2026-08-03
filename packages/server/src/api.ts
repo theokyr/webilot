@@ -16,6 +16,7 @@ import type {
   LockOwner,
   MutationResult,
   ReceiveResult,
+  RejectionCopyResult,
   RequestPreview,
   SearchHit,
   SessionEvent,
@@ -33,7 +34,7 @@ import type { Stream } from "./stream.js";
 const ZERO = "0".repeat(64);
 const TURN = /^\d{4,}$/;
 const ARTIFACT =
-  /^(?:request\.json|response\.json|response\.raw\.txt|response\.repaired\.txt|patch\.diff|compaction\.json|command_\d+\.(?:json|stdout\.txt|stderr\.txt))$/;
+  /^(?:request\.json|response\.json|response\.raw\.txt|response\.repaired\.txt|patch\.diff|rejection\.json|compaction\.json|command_\d+\.(?:json|stdout\.txt|stderr\.txt))$/;
 const INBOX = /^[\w.-]+_[0-9a-f]{8}\.raw\.txt$/;
 const nothing = (): void => undefined;
 
@@ -500,8 +501,12 @@ export class Api {
     }).catch((e: unknown) => {
       if (e instanceof ApiError) throw e;
       // The engine's sentence names the boundary that refused the candidate; the operator
-      // pastes a correction against the same still-open turn, so it is reported verbatim.
-      throw new ApiError(422, "rejected", (e as Error).message);
+      // pastes a correction against the same still-open turn, so it is reported verbatim. The
+      // stored diagnostic rides along so the client renders codes and suggestions rather than
+      // matching prose, and it is read back from the projection rather than rebuilt here.
+      const error = new ApiError(422, "rejected", (e as Error).message);
+      const stored = this.engine.hasSession() ? this.engine.state.lastRejection : undefined;
+      throw stored ? error.withRejection(stored.envelope) : error;
     });
     return {
       ...Api.result(mutation),
@@ -509,9 +514,26 @@ export class Api {
       resolvedStale: mutation.value.resolvedStale,
       status: mutation.value.response.status,
       summary: mutation.value.response.summary,
+      ...(mutation.value.response.message === undefined
+        ? {}
+        : { message: mutation.value.response.message }),
       actions: mutation.value.response.actions,
       ...(mutation.snapshot.patchReview ? { patchReview: mutation.snapshot.patchReview } : {}),
     };
+  }
+  /** Hands back the stored refusal for pasting. It advances no turn and grants no authority. */
+  async copyRejection(rev: number): Promise<RejectionCopyResult> {
+    const mutation = await this.inSession(rev, () => this.engine.copyRejection());
+    return {
+      ...Api.result(mutation),
+      json: mutation.value.json,
+      envelope: mutation.value.envelope,
+      bytes: mutation.value.bytes,
+      secretWarnings: mutation.value.secretWarnings,
+    };
+  }
+  async clearRejection(rev: number): Promise<MutationResult> {
+    return Api.result(await this.inSession(rev, () => this.engine.clearRejection()));
   }
   patch(): string {
     const patch = this.session().activePatch;
@@ -718,6 +740,14 @@ export function routes(api: Api): Route[] {
     post("/api/response/receive", async (c) => {
       const b = parse(body.receive, c.body);
       return json(200, await api.receive(b.rev, b.raw));
+    }),
+    post("/api/response/rejection/copy", async (c) => {
+      const b = parse(body.revBody, c.body);
+      return json(200, await api.copyRejection(b.rev));
+    }),
+    post("/api/response/rejection/clear", async (c) => {
+      const b = parse(body.revBody, c.body);
+      return json(200, await api.clearRejection(b.rev));
     }),
     post("/api/patch/check", async (c) => {
       const b = parse(body.revBody, c.body);

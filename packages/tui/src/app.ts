@@ -7,8 +7,9 @@ import {
   parseSelection,
   selectionLabel,
   type Engine,
+  type ReceiveResult,
 } from "@webilot/core";
-import type { AskEntry, TemplateId } from "@webilot/domain";
+import type { AskEntry, StoredRejection, TemplateId } from "@webilot/domain";
 import { editText } from "@webilot/infra";
 import { HELP, parseCommand } from "./commands.js";
 const REFUSALS = [
@@ -26,6 +27,46 @@ function age(at: string): string {
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60}m`;
 }
 // The reason is the model's own prose, so it is labelled rather than presented as a local fact.
+/** Prints a refusal in full: its stage, every code, and every correction derived for it. */
+function report(stored: StoredRejection): void {
+  stdout.write(
+    `Refused at ${stored.envelope.stage}${stored.turnId ? `, turn ${stored.turnId} still open` : ", nothing bound"}:\n`,
+  );
+  for (const error of stored.envelope.errors) {
+    stdout.write(`  ${error.code}: ${error.message}\n`);
+    for (const suggestion of error.suggestions) stdout.write(`    - ${suggestion}\n`);
+    if (!error.suggestions.length)
+      stdout.write("    - no correction could be derived with confidence\n");
+  }
+}
+
+/**
+ * A refused candidate is the one moment the operator needs the notice, so it is put on the
+ * clipboard as part of reporting the refusal rather than behind a second command. Nothing is
+ * transmitted: pasting it is still their act, and the disclosure is still evented.
+ */
+async function receive(engine: Engine, raw: string): Promise<ReceiveResult> {
+  try {
+    return await engine.receive(raw);
+  } catch (e) {
+    const stored = engine.state.lastRejection;
+    if (!stored || stored.envelope.stage === "harness") throw e;
+    report(stored);
+    try {
+      const notice = await engine.copyRejection();
+      await clipboard.write(notice.json);
+      stdout.write(
+        `Rejection notice copied (${notice.bytes} bytes)${notice.secretWarnings.length ? `; secret scan warnings (not exhaustive): ${notice.secretWarnings.join(", ")}` : ""}. Paste it into the same chat; the turn stays open, so a corrected reply still binds to it.\n`,
+      );
+    } catch (copyFailure) {
+      stdout.write(
+        `The notice could not be copied (${(copyFailure as Error).message}); /rejection copy retries it.\n`,
+      );
+    }
+    throw e;
+  }
+}
+
 const askLine = (e: AskEntry): string =>
   `${e.id} ${e.kind} ${e.display}${e.refusal ? ` (${e.refusal})` : ""} — untrusted reason: ${e.reason}`;
 function header(engine: Engine): void {
@@ -34,7 +75,7 @@ function header(engine: Engine): void {
     .map((t) => `${t.turnId}${t.destination ? ` (${t.destination})` : ""}`)
     .join(", ");
   stdout.write(
-    `\nWebilot — ${s.name ?? s.sessionId.slice(0, 8)} — ${s.template} — chat #${s.chatEpoch} since ${s.epochStartTurn}\nTask: ${s.task || "(not set)"}\nContext: ${s.selections.length} source(s), ${s.selectedSkills.length} skill(s) | Open: ${open || "none"} | Response: ${s.activeResponse?.status ?? "none"}${s.handoff?.armed ? " | handoff armed" : ""}${s.continuation ? ` | continuation ${s.continuation.turnId}` : ""}\n`,
+    `\nWebilot — ${s.name ?? s.sessionId.slice(0, 8)} — ${s.template} — chat #${s.chatEpoch} since ${s.epochStartTurn}\nTask: ${s.task || "(not set)"}\nContext: ${s.selections.length} source(s), ${s.selectedSkills.length} skill(s) | Open: ${open || "none"} | Response: ${s.activeResponse?.status ?? "none"}${s.handoff?.armed ? " | handoff armed" : ""}${s.continuation ? ` | continuation ${s.continuation.turnId}` : ""}${s.lastRejection ? ` | refused at ${s.lastRejection.envelope.stage} (/rejection)` : ""}\n`,
   );
 }
 export async function runUi(engine: Engine): Promise<void> {
@@ -207,10 +248,13 @@ export async function runUi(engine: Engine): Promise<void> {
         }
         case "receive": {
           const raw = await clipboard.read();
-          const r = await engine.receive(raw);
+          const r = await receive(engine, raw);
           stdout.write(
             `Bound turn ${r.turnId}${r.resolvedStale ? ", a stale resolution: a newer turn is still open" : ""}.\nAccepted ${r.response.status}: ${r.response.summary}\n`,
           );
+          // Model prose addressed to the operator, labelled as what it is.
+          if (r.response.message)
+            stdout.write(`Message, from web chat and untrusted:\n${r.response.message}\n`);
           if (r.resolvedStale) {
             const dropped = (engine.state.activeRequest?.constraints.allowedPaths ?? []).filter(
               (p) => !engine.state.selections.some((s) => normalizeRepositoryPath(s.path) === p),
@@ -228,6 +272,30 @@ export async function runUi(engine: Engine): Promise<void> {
               `Patch facts: ${review.paths.join(", ")} | ${review.bytes} bytes | +${review.additions} -${review.deletions}\n${engine.state.activePatch}`,
             );
           }
+          break;
+        }
+        case "rejection": {
+          const stored = engine.state.lastRejection;
+          if (a === "clear") {
+            await engine.clearRejection();
+            stdout.write("Rejection dropped; it will not ride into the next request.\n");
+            break;
+          }
+          if (a && a !== "copy") throw new Error("Usage: /rejection [copy|clear]");
+          if (!stored) {
+            stdout.write("No response has been refused since the last accepted one.\n");
+            break;
+          }
+          report(stored);
+          if (a !== "copy") {
+            stdout.write("/rejection copy hands this back to the chat as a webilot/1 notice.\n");
+            break;
+          }
+          const notice = await engine.copyRejection();
+          await clipboard.write(notice.json);
+          stdout.write(
+            `Rejection notice copied (${notice.bytes} bytes)${notice.secretWarnings.length ? `; secret scan warnings (not exhaustive): ${notice.secretWarnings.join(", ")}` : ""}. The turn stays open, so a corrected reply still binds to it.\n`,
+          );
           break;
         }
         case "asks": {
