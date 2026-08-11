@@ -1,0 +1,194 @@
+/**
+ * The messages the extension host and the webview exchange.
+ *
+ * The webview imports nothing from `@webilot/*`: everything it renders arrives pre-shaped
+ * through these types, and everything model-authored arrives already flagged `untrusted` so the
+ * renderer never has to remember which strings came out of a web chat.
+ */
+
+export interface ChipView {
+  /** What the chip shows. */
+  label: string;
+  /** What removal posts back, verbatim. */
+  value: string;
+  kind: "source" | "skill";
+}
+
+export interface PackedItemView {
+  kind: string;
+  label: string;
+  tokens: number;
+}
+
+export interface ActionRowView {
+  label: string;
+  text: string;
+  untrusted: boolean;
+}
+
+export interface AskView {
+  id: string;
+  kind: string;
+  display: string;
+  status: string;
+  refusal?: string;
+  reason: string;
+  /** Grant and deny are offered only while the local ledger holds the ask as pending. */
+  actionable: boolean;
+}
+
+export interface DiffLineView {
+  kind: "add" | "del" | "hunk" | "meta" | "ctx";
+  text: string;
+}
+
+export interface ActionCardView {
+  title: string;
+  badges: string[];
+  rows: ActionRowView[];
+  danger: boolean;
+  asks: AskView[];
+  diff: DiffLineView[];
+  /** Offered on the accepted patch card only; applying reuses the harness's own review. */
+  offerApply: boolean;
+}
+
+export interface OperatorTurnView {
+  turnId: string;
+  task: string;
+  criteria: string[];
+  templateId: string;
+  items: PackedItemView[];
+  allowedPaths: string[];
+  digest: string;
+  open: boolean;
+  expired: boolean;
+  discarded: boolean;
+  rejected: number;
+  builtAt?: string;
+  destination?: string;
+}
+
+export interface ModelTurnView {
+  turnId: string;
+  status: string;
+  summary: string;
+  message?: string;
+  stale: boolean;
+  applied: boolean;
+  answeredAt?: string;
+  actions: ActionCardView[];
+  continuation?: string;
+}
+
+export interface TurnView {
+  turnId: string;
+  operator?: OperatorTurnView;
+  model?: ModelTurnView;
+  error?: string;
+}
+
+export interface RejectionErrorView {
+  code: string;
+  message: string;
+  suggestions: string[];
+}
+
+export interface RejectionView {
+  stage: string;
+  turnId?: string;
+  message: string;
+  errors: RejectionErrorView[];
+  /** A harness-stage refusal is local diagnosis; there is nothing useful to paste back. */
+  offerCopy: boolean;
+}
+
+export interface TemplateView {
+  id: string;
+  text: string;
+  selected: boolean;
+}
+
+export interface ChatState {
+  type: "state";
+  version: number;
+  busy: boolean;
+  connected: boolean;
+  /** Why the sidebar is disconnected, when it is. */
+  reason?: string;
+  session: { label: string; epoch: number; epochStart: string } | null;
+  repo: { name: string; branch: string; dirty: boolean } | null;
+  task: string;
+  chips: ChipView[];
+  criteria: string[];
+  systemPrompt: string;
+  templates: TemplateView[];
+  preview: { tokens: number; omitted: number } | null;
+  openTurns: { turnId: string; attempts: number; builtAt: string }[];
+  transcript: TurnView[];
+  rejection: RejectionView | null;
+  flags: string[];
+  handoffArmed: boolean;
+}
+
+export type HostMessage =
+  | ChatState
+  | { type: "clipboard"; text: string }
+  | { type: "notice"; text: string; tone: "ok" | "warn" | "danger" }
+  /** A pasted reply was accepted; the webview may clear the operator's paste buffer. */
+  | { type: "accepted" };
+
+export type WebviewCommand =
+  | { type: "ready" }
+  | { type: "send"; text: string }
+  | { type: "accept"; raw: string }
+  | { type: "readClipboard" }
+  | { type: "attachFiles" }
+  | { type: "editSkills" }
+  | { type: "editTemplate" }
+  | { type: "importSkill" }
+  | { type: "setCriteria"; lines: string[] }
+  | { type: "setSystemPrompt"; text: string }
+  | { type: "removeChip"; value: string; kind: "source" | "skill" }
+  | { type: "copyTurn"; turnId: string }
+  | { type: "discardTurn"; turnId: string }
+  | { type: "applyPatch" }
+  | { type: "openDiff"; turnId: string }
+  | { type: "grantAsk"; id: string }
+  | { type: "denyAsk"; id: string }
+  | { type: "copyRejection" }
+  | { type: "dismissRejection" }
+  | { type: "newChat" }
+  | { type: "armHandoff"; on: boolean };
+
+const COMMANDS = new Set<WebviewCommand["type"]>([
+  "ready",
+  "send",
+  "accept",
+  "readClipboard",
+  "attachFiles",
+  "editSkills",
+  "editTemplate",
+  "importSkill",
+  "setCriteria",
+  "setSystemPrompt",
+  "removeChip",
+  "copyTurn",
+  "discardTurn",
+  "applyPatch",
+  "openDiff",
+  "grantAsk",
+  "denyAsk",
+  "copyRejection",
+  "dismissRejection",
+  "newChat",
+  "armHandoff",
+]);
+
+export function isWebviewCommand(value: unknown): value is WebviewCommand {
+  if (!value || typeof value !== "object") return false;
+  const message = value as Record<string, unknown>;
+  return (
+    typeof message.type === "string" && COMMANDS.has(message.type as WebviewCommand["type"])
+  );
+}

@@ -1,8 +1,8 @@
 {
   "name": "webilot-vscode",
   "displayName": "Webilot",
-  "description": "A local-first coding agent sidebar for the Webilot harness.",
-  "version": "0.1.0",
+  "description": "A local-first coding agent chat sidebar for the Webilot harness.",
+  "version": "0.2.0",
   "publisher": "webilot",
   "license": "MIT",
   "type": "module",
@@ -15,11 +15,16 @@
   "activationEvents": [
     "onView:webilot.sidebar",
     "onCommand:webilot.open",
-    "onCommand:webilot.addLinesToContext"
+    "onCommand:webilot.addLinesToContext",
+    "onCommand:webilot.addToContext",
+    "onCommand:webilot.attachSkill",
+    "onCommand:webilot.pickSkills",
+    "onCommand:webilot.importSkill"
   ],
   "main": "./out/extension.cjs",
   "files": [
     "out/extension.cjs",
+    "out/webview.js",
     "media/webilot.svg",
     "README.md"
   ],
@@ -32,9 +37,30 @@
       },
       {
         "command": "webilot.addLinesToContext",
-        "title": "Add Lines to Context",
+        "title": "Webilot: Add Lines to Context",
         "category": "Webilot",
         "icon": "$(add)"
+      },
+      {
+        "command": "webilot.addToContext",
+        "title": "Webilot: Add to Context",
+        "category": "Webilot",
+        "icon": "$(add)"
+      },
+      {
+        "command": "webilot.attachSkill",
+        "title": "Webilot: Attach Skill",
+        "category": "Webilot"
+      },
+      {
+        "command": "webilot.pickSkills",
+        "title": "Attach Skills…",
+        "category": "Webilot"
+      },
+      {
+        "command": "webilot.importSkill",
+        "title": "Import Skill…",
+        "category": "Webilot"
       }
     ],
     "viewsContainers": {
@@ -51,16 +77,40 @@
         {
           "type": "webview",
           "id": "webilot.sidebar",
-          "name": "Agent"
+          "name": "Chat"
         }
       ]
     },
     "menus": {
+      "explorer/context": [
+        {
+          "command": "webilot.addToContext",
+          "group": "webilot@1",
+          "when": "resourceScheme == file"
+        },
+        {
+          "command": "webilot.attachSkill",
+          "group": "webilot@2",
+          "when": "resourceScheme == file && resourceFilename == SKILL.md"
+        }
+      ],
       "editor/context": [
         {
           "command": "webilot.addLinesToContext",
           "group": "webilot@1",
           "when": "editorTextFocus && resourceScheme == file"
+        },
+        {
+          "command": "webilot.addToContext",
+          "group": "webilot@2",
+          "when": "resourceScheme == file"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "webilot.addToContext",
+          "group": "webilot@1",
+          "when": "resourceScheme == file"
         }
       ],
       "view/title": [
@@ -69,6 +119,12 @@
           "group": "navigation@1",
           "when": "view == webilot.sidebar"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "webilot.attachSkill",
+          "when": "false"
+        }
       ]
     }
   },
@@ -76,7 +132,7 @@
     "clean": "node ./scripts/clean.mjs",
     "harness": "npm --prefix ../.. run build",
     "compile": "tsc -p ./tsconfig.json --noEmit",
-    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.cjs",
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.cjs && esbuild src/webview/main.ts --bundle --format=iife --outfile=out/webview.js",
     "build": "npm run clean && npm run harness && npm run compile && npm run bundle && tsc -p ./tsconfig.test.json",
     "test": "npm run build && node --test ./out/test/*.test.js",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --out webilot-vscode.vsix",

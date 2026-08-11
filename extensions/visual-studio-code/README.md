@@ -1,24 +1,35 @@
 # Webilot for Visual Studio Code / VSCodium
 
-Webilot adds a coding-agent sidebar to VS Code and VSCodium. Compose a task, collect exact source ranges from the editor, and use shortcuts for the normal request, response, validation, and apply workflow. The extension embeds Webilot's application service, so the local harness remains the authority for sessions, evidence, protocol validation, and patch policy without terminal-command automation.
+Webilot adds a coding-agent **chat sidebar** to VS Code and VSCodium, mirroring the web console: a transcript of every message and reply, and one composer at the bottom. The extension embeds Webilot's application service, so the local harness remains the authority for sessions, evidence, protocol validation, and patch policy without terminal-command automation.
 
-Select one or more lines in an editor and choose **Webilot: Add Lines to Context** from the context menu. Context and task state are persisted in Webilot's durable repository session.
+## The chat
 
-The extension does not implement a second response parser, execute suggested commands, or bypass confirmation. **Review & apply** opens the complete accepted diff in an editor and requires an explicit modal operator action before the Webilot engine applies it.
+Each turn renders as a pair of bubbles: yours carries the task, the attached context chips with their token counts, the template, and the authorization line; the model's carries its status, summary, and one card per action. Sending passes the disclosure gate and copies the message to your clipboard — nothing is transmitted from the extension; you paste it into your web chat yourself. Once a message is out, the composer flips to a reply box: paste the model's reply (or press **⇤ Read clipboard**) and accept it. A refused reply shows the harness's refusal — stage, codes, and suggestions — under the box, keeps your text, and puts the copyable rejection notice on your clipboard when the model can act on it; the turn stays open and a corrected reply binds to it.
 
-## Turns
+## Attaching context
 
-Building a request opens a turn; nothing else opens one. The **Open turns** list shows every outstanding turn with its age, attempt count, and destination label. Each row can re-copy its persisted request — which allocates no turn and re-runs the same disclosure gate — or discard it, after which a reply to that turn is rejected. Editing the task or the context leaves every open turn open.
+Everything the next message carries is visible as chips above the composer, each removable.
 
-**Import response** reports which turn the reply bound to. When an older turn resolves while a newer one is still open, the sidebar marks the resolution stale and names any path that turn authorized which is no longer in your context.
+- **Editor**: select lines, right-click → **Webilot: Add Lines to Context** for an exact range, or **Webilot: Add to Context** for the whole file.
+- **Explorer**: right-click any file *or folder* → **Webilot: Add to Context**. Folders expand to their tracked files, with a confirmation above 25.
+- **Editor tab**: right-click a tab → **Webilot: Add to Context**.
+- **Composer**: the **＋** menu offers a fuzzy multi-select over all tracked files, plus skills, acceptance criteria, the system prompt, the answer style, and handoff.
 
-Every copy passes through the engine's shared `disclosure()` gate, so the modal reports the exact outbound byte count, the included source paths, a re-disclosure warning when a handoff is carried, and any secret-scan warnings. That gate is the same one the terminal and the web console use.
+## Skills
 
-## Response actions
+Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as instruction context — selecting one never authorizes a patch to its file.
 
-Accepted actions render as cards. Model-authored text — summaries, ask reasons, command purposes, argv, compaction digests, notes — is always labelled `· from web chat` and set apart, and is written into the DOM as text only. Suggested commands are marked inert; command asks state that the sidebar carries no execution authority. Locally derived facts (patch review, ask displays and statuses, covered turns, recorded compaction hashes) are shown unlabelled beside them.
+- Right-click a `SKILL.md` in the explorer → **Webilot: Attach Skill**.
+- **Webilot: Attach Skills…** (command palette or ＋ menu) toggles any discovered skill.
+- **Webilot: Import Skill…** copies a `SKILL.md` — or a folder holding one — from anywhere on disk into this repository's `.github/skills/`, then attaches it.
 
-Granting or denying an ask, running or attaching command output, arming a handoff, compacting, choosing a template, and editing acceptance criteria are deliberately not exposed here. Use the terminal UI or the web console for those; this sidebar renders their results.
+## Patches
+
+A reply carrying a patch shows a card with the harness's verified review beside the model's own summary. **Review & apply** and **Open diff** open a real VS Code diff per affected file — current worktree content against the patched result, computed by `git apply` in a disposable staging directory. The right side is read-only; no tab can become dirty and nothing touches the worktree until you confirm the modal, after which the engine applies the exact reviewed patch. Suggested commands stay inert in every configuration, and command asks state that the sidebar carries no execution authority; attach command output from the terminal or the web console.
+
+## Where the sidebar lives
+
+The view starts in the Activity Bar. To sit it opposite the explorer like Copilot Chat or Claude Code, open the secondary side bar (`Ctrl+Alt+B`) and drag the Webilot icon into it — VS Code remembers the placement permanently. There is no manifest key for defaulting a third-party view there.
 
 ## Prerequisites
 
@@ -44,8 +55,8 @@ For Visual Studio Code, replace `codium` with `code`. Reload the editor, open a 
 
 ## Development
 
-Open this directory in VS Code or VSCodium and press F5 to launch an Extension Development Host. The bundled build output is `out/extension.cjs`; `npm run check` runs the tests and creates an installable VSIX.
+Open this directory in VS Code or VSCodium and press F5 to launch an Extension Development Host. The host bundle is `out/extension.cjs` and the webview bundle is `out/webview.js`; `npm run check` runs the tests and creates an installable VSIX.
 
 ## Integration boundary
 
-The sidebar calls `createWebilot()` and the UI-independent engine directly. VS Code supplies editor selections, clipboard access, rendering, and operator confirmations; the shared engine owns session transitions, the open-turn set, raw evidence persistence, strict response validation, the outbound disclosure gate, patch checks, and patch application. The extension carries no secret-scan, disclosure, or patch policy of its own.
+The sidebar calls `createWebilot()` and the UI-independent engine directly. VS Code supplies editor selections, clipboard access, rendering, and operator confirmations; the shared engine owns session transitions, the open-turn set, raw evidence persistence, strict response validation, the outbound disclosure gate, patch checks, and patch application. The extension carries no secret-scan, disclosure, or patch policy of its own, and the webview writes every model-authored string into the DOM as text, labelled `from web chat`.

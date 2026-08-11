@@ -5,5 +5,12 @@
     "outDir": "out",
     "noEmit": false
   },
-  "include": ["src/repository.ts", "src/selection.ts", "src/test/**/*.ts"]
+  "include": [
+    "src/repository.ts",
+    "src/selection.ts",
+    "src/protocol.ts",
+    "src/transcript.ts",
+    "src/patch-preview.ts",
+    "src/test/**/*.ts"
+  ]
 }
