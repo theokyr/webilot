@@ -24,6 +24,11 @@
     "build": "tsc -b packages/domain packages/core packages/infra packages/tui packages/cli packages/server && tsc -p packages/web",
     "web": "node scripts/web.mjs",
     "web:dev": "node scripts/web.mjs --watch",
+    "vsc:prepare": "npm --prefix extensions/visual-studio-code install",
+    "vsc:build": "npm --prefix extensions/visual-studio-code run build",
+    "vsc:test": "npm --prefix extensions/visual-studio-code run test",
+    "vsc:package": "npm --prefix extensions/visual-studio-code run package",
+    "vsc:install": "npm run vsc:package && node scripts/vsc-install.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {

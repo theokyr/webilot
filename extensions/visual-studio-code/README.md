@@ -45,17 +45,21 @@ The header names the current session; click it (or run **Webilot: Switch Session
 
 ## Build and test
 
+From the repository root:
+
 ```sh
-cd extensions/visual-studio-code
-npm install
-npm test
+npm run vsc:prepare   # install the extension's dependencies
+npm run vsc:test      # build the harness and the extension, run its tests
+npm run vsc:package   # produce webilot-vscode.vsix
+npm run vsc:install   # package, then install into codium (or code) from PATH
+npm run vsc:install -- code            # target a specific editor
+npm run vsc:install -- codium code    # or several
 ```
 
-## Package and install locally
+The same scripts exist inside `extensions/visual-studio-code` as `npm install` / `npm test` / `npm run package`. To install by hand:
 
 ```sh
-npm run package
-codium --install-extension webilot-vscode.vsix --force
+codium --install-extension extensions/visual-studio-code/webilot-vscode.vsix --force
 ```
 
 For Visual Studio Code, replace `codium` with `code`. Reload the editor, open a folder within a Git repository, and select the Webilot diamond in the Activity Bar.
