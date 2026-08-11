@@ -52,9 +52,12 @@ npm run vsc:prepare   # install the extension's dependencies
 npm run vsc:test      # build the harness and the extension, run its tests
 npm run vsc:package   # produce webilot-vscode.vsix
 npm run vsc:install   # package, then install into codium (or code) from PATH
-npm run vsc:install -- code            # target a specific editor
+npm run vsc:install -- code            # target a specific editor from PATH
 npm run vsc:install -- codium code    # or several
+npm run vsc:install -- /opt/vscode-insiders/bin/code-insiders   # or a concrete CLI binary
 ```
+
+A path target lets an extracted-but-not-installed build receive the extension — point at the `bin/` CLI shim inside it (on Windows, the `.cmd` file, e.g. `C:\tools\VSCode-insiders\bin\code-insiders.cmd`).
 
 The same scripts exist inside `extensions/visual-studio-code` as `npm install` / `npm test` / `npm run package`. To install by hand:
 
