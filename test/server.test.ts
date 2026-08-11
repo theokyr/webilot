@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { createServer } from "../packages/server/src/server.js";
 import { parseArguments } from "../packages/server/src/bin.js";
 import { SessionStore } from "../packages/infra/src/session-store.js";
+import type { RequestEnvelope } from "../packages/domain/src/protocol.js";
+import { frame, reply } from "./helpers.js";
 
 // The command allowlist is read from the user configuration directory. Pointing at an absent
 // one keeps a developer's real allowlist out of what these tests observe.
@@ -198,6 +200,79 @@ test("web session edits preserve the system prompt and structured source regions
         })
       ).status,
       400,
+    );
+  } finally {
+    await server.close("the test finished");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a send consumes staging and grant-all approves every pending file ask over the API", async () => {
+  const root = await repository();
+  await writeFile(join(root, "b.txt"), "old\n");
+  await writeFile(join(root, "c.txt"), "old\n");
+  const server = await createServer({ repository: root, port: 0, token: TOKEN });
+  const base = `http://127.0.0.1:${server.port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    origin: base,
+    "content-type": "application/json",
+  };
+  const send = async <T>(path: string, value: unknown): Promise<T> => {
+    const response = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(value),
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, `${path}: ${text}`);
+    return JSON.parse(text) as T;
+  };
+  try {
+    const created = await send<{ rev: number }>("/api/sessions", { rev: 0 });
+    const tasked = await send<{ rev: number }>("/api/session/task", {
+      rev: created.rev,
+      task: "t",
+    });
+    const staged = await send<{ rev: number }>("/api/context", { rev: tasked.rev, spec: "a.txt" });
+    const built = await send<{
+      rev: number;
+      json: string;
+      snapshot: { selections: unknown[] };
+    }>("/api/request/build", { rev: staged.rev });
+    // Building consumed the staged selection; the persisted request carries the bytes.
+    assert.deepEqual(built.snapshot.selections, []);
+    const request = JSON.parse(built.json) as RequestEnvelope;
+    const raw = frame(
+      reply(
+        request,
+        [
+          {
+            type: "request_context",
+            requests: [
+              { ask: "file", path: "b.txt", reason: "need b" },
+              { ask: "file", path: "c.txt", reason: "need c" },
+            ],
+          },
+        ],
+        { status: "needs_context" },
+      ),
+    );
+    const received = await send<{ rev: number }>("/api/response/receive", {
+      rev: built.rev,
+      raw,
+    });
+    const granted = await send<{
+      rev: number;
+      granted: string[];
+      failed: unknown[];
+      snapshot: { selections: Array<{ label: string }> };
+    }>("/api/asks/grant-all", { rev: received.rev });
+    assert.deepEqual(granted.granted, ["b.txt", "c.txt"]);
+    assert.deepEqual(granted.failed, []);
+    assert.deepEqual(
+      granted.snapshot.selections.map((selection) => selection.label),
+      ["b.txt", "c.txt"],
     );
   } finally {
     await server.close("the test finished");

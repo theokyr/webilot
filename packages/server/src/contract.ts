@@ -398,6 +398,14 @@ export interface GrantAskBody extends RevBody {
   /** A narrowed selection spec; omitted grants the ask as the model framed it. */
   spec?: string;
 }
+/**
+ * POST /api/asks/grant-all. One gesture grants every pending `file` ask; search and command
+ * asks keep their own flows. A grant that fails locally is reported per ask, not fatal.
+ */
+export interface GrantAllResult extends MutationResult {
+  granted: string[];
+  failed: { id: string; display: string; error: string }[];
+}
 export interface DenyAskBody extends RevBody {
   refusal: Refusal;
 }

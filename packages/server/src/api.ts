@@ -12,6 +12,7 @@ import type {
   CompactResult,
   CopyResult,
   FilePreview,
+  GrantAllResult,
   Health,
   HandoffPreview,
   LockOwner,
@@ -605,6 +606,14 @@ export class Api {
   async denyAsk(rev: number, id: string, refusal: Refusal): Promise<MutationResult> {
     return Api.result(await this.inSession(rev, () => this.engine.denyAsk(id, refusal)));
   }
+  async grantAllAsks(rev: number): Promise<GrantAllResult> {
+    const mutation = await this.inSession(rev, () => this.engine.grantAllAsks());
+    return {
+      ...Api.result(mutation),
+      granted: mutation.value.granted,
+      failed: mutation.value.failed,
+    };
+  }
   async attachOutput(
     rev: number,
     id: string,
@@ -794,6 +803,10 @@ export function routes(api: Api): Route[] {
       return json(200, await api.apply(b.rev));
     }),
     get("/api/asks", () => json(200, api.asks())),
+    post("/api/asks/grant-all", async (c) => {
+      const b = parse(body.revBody, c.body);
+      return json(200, await api.grantAllAsks(b.rev));
+    }),
     get("/api/asks/:id/search", async (c) => json(200, await api.search(c.params.id!))),
     post("/api/asks/:id/grant", async (c) => {
       const b = parse(body.grantAsk, c.body);
