@@ -3,6 +3,7 @@ import type {
   CommandResult,
   ContextAsk,
   FilePreview,
+  GrantAllResult,
   Refusal,
   ResponseAction,
   SearchHit,
@@ -577,8 +578,43 @@ function paint(): void {
     ...ORDER.flatMap((status) => {
       const group = asks.filter((entry) => entry.status === status);
       if (!group.length) return [];
+      const grantable = status === "pending" ? group.filter((e) => e.kind === "file") : [];
       return [
-        el("div", { class: "label" }, `${status} · ${group.length}`),
+        el(
+          "div",
+          { class: "row" },
+          el("div", { class: "label grow" }, `${status} · ${group.length}`),
+          // One gesture for the common case: every pending file ask is granted exactly as
+          // resolved locally. Search and command asks keep their own explicit flows.
+          grantable.length >= 2
+            ? el(
+                "button",
+                {
+                  class: "btn btn-sm btn-primary",
+                  type: "button",
+                  title: "Grant every pending file ask exactly as locally resolved",
+                  onClick: () => {
+                    void (async () => {
+                      const result = await attempt(() =>
+                        post<GrantAllResult>("/api/asks/grant-all"),
+                      );
+                      if (!result) return;
+                      setNotice(
+                        `Approved ${result.granted.length} file ask(s)${
+                          result.failed.length
+                            ? `; ${result.failed.length} failed: ${result.failed
+                                .map((f) => f.display)
+                                .join(", ")}`
+                            : ""
+                        }`,
+                      );
+                    })();
+                  },
+                },
+                `Approve all ${grantable.length} files`,
+              )
+            : null,
+        ),
         ...group.map((entry) => card(entry, commands)),
       ];
     }),

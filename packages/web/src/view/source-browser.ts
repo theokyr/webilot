@@ -635,7 +635,7 @@ export function createSourceBrowser(): SourceBrowser {
               el(
                 "p",
                 { class: "hint" },
-                "Saved regions are durable session context and authorize their file path for patches.",
+                "Saved regions are staged for the next message and authorize their file path for patches. Building consumes them.",
               ),
             ),
             el("button", { class: "btn btn-ghost", type: "button", onClick: close }, "Close"),

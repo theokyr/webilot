@@ -537,7 +537,7 @@ export function mount(host: HTMLElement): void {
       ),
       section(
         "Source context",
-        "Selected source is durable session state and the only thing that authorizes a patch path.",
+        "Selected source is staged for the next message and is the only thing that authorizes a patch path. Building consumes it: the request carries the bytes, and this list starts empty for the turn after.",
         el(
           "div",
           { class: "row row-tight" },
