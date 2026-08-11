@@ -225,6 +225,8 @@ Executing a command MUST invalidate any pending patch review, because validation
 
 Command output MAY be truncated at capture with an explicit sentinel recording the truncation. This is a process-capture fact and MUST NOT be confused with budget packing, which never truncates an item.
 
+Attached command output packs as evidence into built requests until one built request actually includes it, and MUST then be retired: the chat that received that request already holds the bytes, and repeating them in every later request only spends the context budget. An output that a build omitted whole for budget MUST remain eligible. Recording fresh output for the same ask — a re-run or a re-attach — MUST make it eligible again. Retirement alters packing only; the ledger entry, its artifacts, and its events remain.
+
 `suggest_command` remains inert in all configurations and MUST NOT become executable.
 
 ### 6.6 Handoff And Compaction
@@ -331,12 +333,12 @@ Building a request MUST:
 1. Reinspect relevant repository state.
 2. Load current source selections and selected skills.
 3. Create complete labeled context items with EOF metadata where required.
-4. Generate the derived items — an armed handoff, the carried refusal ledger, attached command output, the command policy statement, and packed turn history for a compaction build — and mark the required ones for this build.
+4. Generate the derived items — an armed handoff, the carried refusal ledger, attached command output not yet carried by a built request, the command policy statement, and packed turn history for a compaction build — and mark the required ones for this build.
 5. Pack items under the configured budget and fail if a required or selected source item was omitted.
 6. Derive allowed patch paths from included source selections only.
 7. Allocate the next turn ID.
 8. Canonicalize the digest-less request using RFC 8785 and calculate its digest.
-9. Persist the request artifact, then evict past the open-turn cap, record the new open turn, and advance the turn counter, before offering the bytes for transport.
+9. Persist the request artifact, then evict past the open-turn cap, record the new open turn, retire the command evidence this request included, and advance the turn counter, before offering the bytes for transport.
 10. Append a request-built event and update the atomic projection.
 
 The persisted request and the exact bytes copied to the clipboard MUST be the same compact JSON serialization, without insignificant whitespace. This keeps the token-metered outbound envelope small without creating a browser-only representation. Clipboard failure MUST leave durable request identity intact and report the failure.

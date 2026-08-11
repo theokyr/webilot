@@ -52,6 +52,12 @@ export interface AskEntry {
   reason: string;
   status: "pending" | "granted" | "refused" | "answered";
   refusal?: Refusal;
+  /**
+   * The turn whose built request carried this entry's command output. The chat that received
+   * that turn already holds the bytes, so later requests do not repeat them. Absent in
+   * projections written before it existed, which re-carries the output once more, then retires.
+   */
+  carriedIn?: string;
 }
 export interface Compaction {
   throughTurnId: string;

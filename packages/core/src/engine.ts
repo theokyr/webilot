@@ -127,6 +127,8 @@ interface PackedRequest {
   warnings: string[];
   turnId: string;
   handoff?: HandoffItem;
+  /** Command evidence packed into this request, so a build can retire what it carried. */
+  commandCarries: { itemId: string; askId: string }[];
 }
 const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 // Requests are pasted into a token-metered chat, so their persisted and disclosed representation
@@ -480,9 +482,15 @@ export class Engine {
       items.push(refused);
       required.add(refused.id);
     }
+    // Command output packs until one built request has carried it. The chat that received that
+    // request already holds the bytes, so repeating them on every later turn buys nothing.
+    const commandCarries: { itemId: string; askId: string }[] = [];
     for (const entry of this.state.askLedger)
-      if (entry.kind === "command" && entry.status === "answered")
-        items.push(await this.commandItem(entry, i++));
+      if (entry.kind === "command" && entry.status === "answered" && !entry.carriedIn) {
+        const item = await this.commandItem(entry, i++);
+        commandCarries.push({ itemId: item.id, askId: entry.id });
+        items.push(item);
+      }
     let handoff: HandoffItem | undefined;
     const armed = this.state.handoff?.armed === true;
     if (armed || compact) {
@@ -542,6 +550,7 @@ export class Engine {
       warnings: packed.omitted.map((x) => `Omitted whole context item: ${x.label}`),
       turnId: turnLabel(this.state.nextTurn),
       ...(handoff ? { handoff } : {}),
+      commandCarries,
     };
   }
   private digestless(packed: PackedRequest): Omit<RequestEnvelope, "requestDigest"> {
@@ -628,6 +637,13 @@ export class Engine {
       estimatedTokens: packed.estimatedTokens,
       warnings,
     };
+    // Retire only what this request actually packed; an omitted output stays eligible.
+    const included = new Set(packed.included.map((x) => x.id));
+    for (const carry of packed.commandCarries)
+      if (included.has(carry.itemId)) {
+        const entry = this.state.askLedger.find((e) => e.id === carry.askId);
+        if (entry) entry.carriedIn = turnId;
+      }
     this.state.nextTurn++;
     await this.store.commit(this.state, {
       type: "request_built",
@@ -1002,6 +1018,8 @@ export class Engine {
       }),
     );
     entry.status = "answered";
+    // Fresh output has not been carried anywhere: a re-run makes the entry eligible again.
+    delete entry.carriedIn;
   }
   async attachCommandOutput(
     askId: string,
