@@ -180,8 +180,13 @@ function renderHead(): void {
     headHost,
     el("span", { class: "mark" }, "◇"),
     el(
-      "div",
-      { class: "trunc" },
+      "button",
+      {
+        class: "headbtn trunc",
+        type: "button",
+        title: "Switch or start a session",
+        onClick: () => post({ type: "pickSession" }),
+      },
       el("div", { class: "title" }, "Webilot"),
       el(
         "div",

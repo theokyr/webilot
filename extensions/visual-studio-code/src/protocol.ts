@@ -159,6 +159,7 @@ export type WebviewCommand =
   | { type: "copyRejection" }
   | { type: "dismissRejection" }
   | { type: "newChat" }
+  | { type: "pickSession" }
   | { type: "armHandoff"; on: boolean };
 
 const COMMANDS = new Set<WebviewCommand["type"]>([
@@ -182,6 +183,7 @@ const COMMANDS = new Set<WebviewCommand["type"]>([
   "copyRejection",
   "dismissRejection",
   "newChat",
+  "pickSession",
   "armHandoff",
 ]);
 

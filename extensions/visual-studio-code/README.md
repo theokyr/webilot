@@ -28,9 +28,15 @@ Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as ins
 
 A reply carrying a patch shows a card with the harness's verified review beside the model's own summary. **Review & apply** and **Open diff** open a real VS Code diff per affected file — current worktree content against the patched result, computed by `git apply` in a disposable staging directory. The right side is read-only; no tab can become dirty and nothing touches the worktree until you confirm the modal, after which the engine applies the exact reviewed patch. Suggested commands stay inert in every configuration, and command asks state that the sidebar carries no execution authority; attach command output from the terminal or the web console.
 
-## Where the sidebar lives
+## Where the chat lives
 
-The view starts in the Activity Bar. To sit it opposite the explorer like Copilot Chat or Claude Code, open the secondary side bar (`Ctrl+Alt+B`) and drag the Webilot icon into it — VS Code remembers the placement permanently. There is no manifest key for defaulting a third-party view there.
+The view starts in the Activity Bar. To sit it opposite the explorer like Copilot Chat or Claude Code — explorer, file, and Webilot all visible at once — open the secondary side bar (`Ctrl+Alt+B`) and drag the Webilot icon into it; VS Code remembers the placement permanently. There is no manifest key for defaulting a third-party view there.
+
+**Webilot: Open Chat as Editor Tab** renders the same chat as a normal editor tab, dockable into any split; the sidebar and any number of tabs stay in sync, since every rendering is a projection of the same engine.
+
+## Sessions
+
+The header names the current session; click it (or run **Webilot: Switch Session…**) to switch between this repository's sessions or start a new one. Sessions live under `~/.webilot`, nothing is deleted by switching, and a session held open by another process refuses the switch rather than stealing its lock.
 
 ## Prerequisites
 

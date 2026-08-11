@@ -56,6 +56,8 @@ export class WebilotController implements vscode.Disposable {
   /** Content behind webilot-preview: diff tabs read from here and can never be saved. */
   private readonly previews = new Map<string, string>();
   private readonly providerRegistration: vscode.Disposable;
+  /** Every live rendering of the chat: the sidebar view and any editor-tab panels. */
+  private readonly sinks = new Set<vscode.Webview>();
   private view: vscode.WebviewView | undefined;
   private busy = false;
   private publishVersion = 0;
@@ -86,24 +88,37 @@ export class WebilotController implements vscode.Disposable {
 
   async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
     this.view = view;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "out")],
-    };
-    const script = view.webview.asWebviewUri(
-      vscode.Uri.joinPath(this.extensionUri, "out", "webview.js"),
-    );
-    view.webview.html = shell(
-      view.webview.cspSource,
-      script.toString(),
-      randomUUID().replaceAll("-", ""),
-    );
-    view.webview.onDidReceiveMessage((message: unknown) => void this.receiveMessage(message));
+    this.attach(view.webview, view.onDidDispose);
     await this.publish();
   }
 
+  /** The same chat can render in the sidebar and in any number of editor tabs at once. */
+  async openInEditor(): Promise<void> {
+    const panel = vscode.window.createWebviewPanel(
+      "webilot.chat",
+      "Webilot Chat",
+      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: false },
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "media", "webilot.svg");
+    this.attach(panel.webview, panel.onDidDispose);
+    await this.publish();
+  }
+
+  private attach(webview: vscode.Webview, onDispose: vscode.Event<void>): void {
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "out")],
+    };
+    const script = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "out", "webview.js"));
+    webview.html = shell(webview.cspSource, script.toString(), randomUUID().replaceAll("-", ""));
+    webview.onDidReceiveMessage((message: unknown) => void this.receiveMessage(message));
+    this.sinks.add(webview);
+    onDispose(() => this.sinks.delete(webview));
+  }
+
   private send(message: HostMessage): void {
-    void this.view?.webview.postMessage(message);
+    for (const webview of this.sinks) void webview.postMessage(message);
   }
 
   private notice(text: string, tone: "ok" | "warn" | "danger" = "ok"): void {
@@ -244,6 +259,43 @@ export class WebilotController implements vscode.Disposable {
         (name) => !selected.has(name.toLowerCase()),
       ))
         await engine.addSkill(name);
+      await this.publish(engine);
+    });
+  }
+
+  /** Every session recorded for this repository, newest first, with new-session on top. */
+  async pickSession(): Promise<void> {
+    const engine = await this.activeEngine();
+    if (!engine) return;
+    const summaries = await engine.store.summaries();
+    const current = engine.hasSession() ? engine.state.sessionId : undefined;
+    type Item = vscode.QuickPickItem & { id?: string };
+    const items: Item[] = [
+      { label: "$(add) New session", description: "The current session stays on disk" },
+      ...summaries.map((summary): Item => {
+        const state = summary.state;
+        return {
+          label: `${summary.sessionId === current ? "$(check) " : ""}${summary.name ?? summary.sessionId.slice(0, 8)}`,
+          description: state
+            ? [
+                state.task ? state.task.slice(0, 60) : "no task yet",
+                `turn ${state.nextTurn}`,
+                state.updatedAt?.slice(0, 16).replace("T", " "),
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : `unreadable: ${summary.loadError ?? "unknown"}`,
+          id: summary.sessionId,
+        };
+      }),
+    ];
+    const picked = await vscode.window.showQuickPick(items, {
+      placeHolder: "Webilot sessions for this repository",
+    });
+    if (!picked) return;
+    await this.run(async () => {
+      if (!picked.id) await engine.newSession();
+      else if (picked.id !== current) await engine.switchSession(picked.id);
       await this.publish(engine);
     });
   }
@@ -456,6 +508,7 @@ export class WebilotController implements vscode.Disposable {
     if (message.type === "attachFiles") return this.quickAttach();
     if (message.type === "editSkills") return this.pickSkills();
     if (message.type === "importSkill") return this.importSkill();
+    if (message.type === "pickSession") return this.pickSession();
     if (message.type === "editTemplate") return this.pickTemplate();
     if (message.type === "readClipboard") {
       this.send({ type: "clipboard", text: await vscode.env.clipboard.readText() });
@@ -831,7 +884,7 @@ export class WebilotController implements vscode.Disposable {
   }
 
   private async publish(engine?: Engine): Promise<void> {
-    if (!this.view) return;
+    if (!this.sinks.size) return;
     const version = ++this.publishVersion;
     // Rendering must never throw: it runs inside `run`'s finally block, and opening
     // a session can fail legitimately (another window holds the lock, no repository).

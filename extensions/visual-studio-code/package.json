@@ -61,6 +61,17 @@
         "command": "webilot.importSkill",
         "title": "Import Skill…",
         "category": "Webilot"
+      },
+      {
+        "command": "webilot.openInEditor",
+        "title": "Open Chat as Editor Tab",
+        "category": "Webilot",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "webilot.pickSession",
+        "title": "Switch Session…",
+        "category": "Webilot"
       }
     ],
     "viewsContainers": {
@@ -117,6 +128,16 @@
         {
           "command": "webilot.open",
           "group": "navigation@1",
+          "when": "view == webilot.sidebar"
+        },
+        {
+          "command": "webilot.openInEditor",
+          "group": "navigation@2",
+          "when": "view == webilot.sidebar"
+        },
+        {
+          "command": "webilot.pickSession",
+          "group": "webilot@1",
           "when": "view == webilot.sidebar"
         }
       ],

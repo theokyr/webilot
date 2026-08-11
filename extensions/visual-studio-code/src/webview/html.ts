@@ -37,6 +37,8 @@ textarea:focus{outline:1px solid var(--accent)}
 .head .spacer{flex:1}
 .iconbtn{padding:2px 6px;border-radius:4px;color:var(--muted)}
 .iconbtn:hover{background:var(--vscode-toolbar-hoverBackground,rgba(128,128,128,.15));color:var(--fg)}
+.headbtn{text-align:left;padding:2px 6px;margin:-2px -6px;border-radius:4px;min-width:0}
+.headbtn:hover{background:var(--vscode-toolbar-hoverBackground,rgba(128,128,128,.15))}
 .flags{display:flex;flex-wrap:wrap;gap:4px;padding:4px 10px 0}
 .transcript{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:10px}
 .composer{flex:none;border-top:1px solid var(--border);padding:8px 10px;display:flex;flex-direction:column;gap:6px}
