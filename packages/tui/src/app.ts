@@ -311,9 +311,28 @@ export async function runUi(engine: Engine): Promise<void> {
           break;
         }
         case "grant": {
+          if (a.trim() === "all") {
+            const { granted, failed } = await engine.grantAllAsks();
+            stdout.write(`Granted ${granted.length} file ask(s): ${granted.join(", ")}\n`);
+            for (const miss of failed)
+              stdout.write(`Could not grant ${miss.id} (${miss.display}): ${miss.error}\n`);
+            break;
+          }
           const m = /^(\S+)(?:\s+(\S+))?$/.exec(a);
-          if (!m) throw new Error("Usage: /grant <id> [path[:start-end]]");
+          if (!m) throw new Error("Usage: /grant all | /grant <id> [path[:start-end]]");
           await engine.grantAsk(m[1]!, m[2] ? parseSelection(m[2]) : undefined);
+          break;
+        }
+        case "search": {
+          const id = a.trim();
+          if (!id) throw new Error("Usage: /search <askId>");
+          const hits = await engine.searchAsk(id);
+          if (!hits.length) stdout.write("No hits.\n");
+          for (const hit of hits) stdout.write(`  ${hit.path}:${hit.line}  ${hit.excerpt}\n`);
+          if (hits.length)
+            stdout.write(
+              `The ask stays pending; grant a coordinate with /grant ${id} <path:line[-end]>.\n`,
+            );
           break;
         }
         case "deny": {

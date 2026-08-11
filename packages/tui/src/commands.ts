@@ -34,6 +34,8 @@ export const HELP = `
 /rejection [copy|clear]      show, hand back, or drop the last refusal diagnostic
 /asks                        list the ask ledger grouped by status
 /grant <id> [path[:range]]   grant a context ask, optionally narrowed
+/grant all                   grant every pending file ask in one gesture
+/search <askId>              run a search ask locally and list its coordinates
 /deny <id> <refusal>         refuse an ask with a typed refusal code
 /run <askId>                 run an approved command ask (--allow-commands only)
 /output <askId>              attach the clipboard as that ask's command output
