@@ -72,6 +72,8 @@ textarea:focus{outline:1px solid var(--accent)}
 .chip .x{color:var(--muted);padding:0 1px}
 .chip .x:hover{color:var(--danger)}
 .chip .n{color:var(--muted);font-size:10px}
+.chip-clear{color:var(--muted)}
+.chip-clear:hover{color:var(--danger);border-color:var(--danger)}
 
 /* ── cards inside a model bubble ── */
 .card{border:1px solid var(--border);border-radius:6px;margin-top:6px;background:var(--bg)}
@@ -103,6 +105,11 @@ textarea:focus{outline:1px solid var(--accent)}
 .ask.is-refused{opacity:.7}
 .askhead{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
 .askdisplay{font-family:var(--vscode-editor-font-family);font-size:11px;overflow-wrap:anywhere}
+.hits{display:flex;flex-direction:column;gap:2px}
+.hit{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;text-align:left;border:1px solid var(--border);border-radius:4px;padding:2px 6px}
+.hit:hover{border-color:var(--accent)}
+.hit-at{font-family:var(--vscode-editor-font-family);font-size:11px}
+.hit-excerpt{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 
 /* ── banners ── */
 .banner{border:1px solid var(--border);border-left-width:3px;border-radius:5px;padding:6px 9px;display:flex;flex-direction:column;gap:4px}

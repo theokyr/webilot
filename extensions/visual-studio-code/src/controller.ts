@@ -32,6 +32,7 @@ const REFUSALS: { value: Refusal; detail: string }[] = [
   { value: "not_found", detail: "No such file exists here" },
   { value: "unsafe_path", detail: "The path itself should not be disclosed" },
   { value: "too_large", detail: "Attaching it would not fit sensibly" },
+  { value: "budget", detail: "The context budget has no room for it" },
   { value: "duplicate", detail: "It is already in context" },
 ];
 
@@ -55,6 +56,8 @@ export class WebilotController implements vscode.Disposable {
   private readonly artifacts = new Map<string, string>();
   /** Content behind webilot-preview: diff tabs read from here and can never be saved. */
   private readonly previews = new Map<string, string>();
+  /** Hits from operator-run search asks, keyed `<sessionId>:<askId>`; dropped once the ask resolves. */
+  private readonly searchHits = new Map<string, { path: string; line: number; excerpt: string }[]>();
   private readonly providerRegistration: vscode.Disposable;
   /** Every live rendering of the chat: the sidebar view and any editor-tab panels. */
   private readonly sinks = new Set<vscode.Webview>();
@@ -555,8 +558,45 @@ export class WebilotController implements vscode.Disposable {
           await engine.grantAsk(message.id);
           this.notice("Granted. The file is attached and will travel with the next message.");
           break;
+        case "grantAllAsks": {
+          const { granted, failed } = await engine.grantAllAsks();
+          this.notice(
+            [
+              `Granted ${granted.length} file ask(s); they travel with the next message.`,
+              ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
+            ].join(" "),
+            failed.length ? "warn" : "ok",
+          );
+          break;
+        }
+        case "searchAsk": {
+          const hits = await engine.searchAsk(message.id);
+          this.searchHits.set(`${engine.state.sessionId}:${message.id}`, hits);
+          this.notice(
+            hits.length
+              ? `${hits.length} hit(s). Attach a coordinate, or deny the ask.`
+              : "No hits in this repository. Denying with not_found tells the chat honestly.",
+            hits.length ? "ok" : "warn",
+          );
+          break;
+        }
+        case "grantAskHit":
+          await engine.grantAsk(message.id, {
+            path: message.path,
+            start: message.line,
+            end: message.line,
+          });
+          this.searchHits.delete(`${engine.state.sessionId}:${message.id}`);
+          this.notice(
+            `Granted ${message.path}:${message.line}. It travels with the next message; widen it from the editor if one line is too little.`,
+          );
+          break;
         case "denyAsk":
           await this.denyAsk(engine, message.id);
+          break;
+        case "clearContext":
+          await engine.clearSelections();
+          this.notice("Source context cleared. Skills stay; manage them from the ＋ menu.");
           break;
         case "copyRejection":
           await this.copyRejection(engine);
@@ -644,6 +684,7 @@ export class WebilotController implements vscode.Disposable {
     );
     if (!picked) return;
     await engine.denyAsk(id, picked.label as Refusal);
+    this.searchHits.delete(`${engine.state.sessionId}:${id}`);
   }
 
   /* ── gates: the only paths bytes take to the clipboard ─────────────────────────────────── */
@@ -955,6 +996,7 @@ export class WebilotController implements vscode.Disposable {
           state,
           read: (turnId, name) => this.artifact(active, turnId, name),
           templateIdOf: (text) => byText.get(text),
+          hitsFor: (askId) => this.searchHits.get(`${state.sessionId}:${askId}`),
         });
         if (state.task.trim()) {
           const preview = await active.previewRequest().catch(() => undefined);

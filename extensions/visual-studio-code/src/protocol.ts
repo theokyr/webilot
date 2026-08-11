@@ -26,6 +26,13 @@ export interface ActionRowView {
   untrusted: boolean;
 }
 
+/** A locally derived `git grep` coordinate for a search ask the operator ran. */
+export interface SearchHitView {
+  path: string;
+  line: number;
+  excerpt: string;
+}
+
 export interface AskView {
   id: string;
   kind: string;
@@ -33,8 +40,14 @@ export interface AskView {
   status: string;
   refusal?: string;
   reason: string;
-  /** Grant and deny are offered only while the local ledger holds the ask as pending. */
-  actionable: boolean;
+  /** A pending file ask may be granted exactly as locally resolved. */
+  canGrant: boolean;
+  /** A pending search ask may be run locally; hits arrive on the next state. */
+  canSearch: boolean;
+  /** Every pending ask may be refused with a typed reason. */
+  canDeny: boolean;
+  /** Present once the operator ran a pending search ask. Each hit grants as one coordinate. */
+  hits?: SearchHitView[];
 }
 
 export interface DiffLineView {
@@ -51,6 +64,8 @@ export interface ActionCardView {
   diff: DiffLineView[];
   /** Offered on the accepted patch card only; applying reuses the harness's own review. */
   offerApply: boolean;
+  /** How many of this card's file asks one "Accept all" gesture would grant; 0 hides it. */
+  grantAll: number;
 }
 
 export interface OperatorTurnView {
@@ -155,7 +170,13 @@ export type WebviewCommand =
   | { type: "applyPatch" }
   | { type: "openDiff"; turnId: string }
   | { type: "grantAsk"; id: string }
+  | { type: "grantAllAsks" }
+  /** Grants a search ask as one locally derived coordinate the operator clicked. */
+  | { type: "grantAskHit"; id: string; path: string; line: number }
+  | { type: "searchAsk"; id: string }
   | { type: "denyAsk"; id: string }
+  /** Removes every staged source selection; skills are managed by their own picker. */
+  | { type: "clearContext" }
   | { type: "copyRejection" }
   | { type: "dismissRejection" }
   | { type: "newChat" }
@@ -179,7 +200,11 @@ const COMMANDS = new Set<WebviewCommand["type"]>([
   "applyPatch",
   "openDiff",
   "grantAsk",
+  "grantAllAsks",
+  "grantAskHit",
+  "searchAsk",
   "denyAsk",
+  "clearContext",
   "copyRejection",
   "dismissRejection",
   "newChat",

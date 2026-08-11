@@ -343,6 +343,23 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
               el("div", { class: "rowtext" }, row.text),
             ),
           ),
+          card.grantAll
+            ? el(
+                "div",
+                { class: "buttons" },
+                el(
+                  "button",
+                  {
+                    class: "btn btn-primary",
+                    type: "button",
+                    title:
+                      "Grant every pending file ask exactly as locally resolved. Attached context authorizes patches to it.",
+                    onClick: () => post({ type: "grantAllAsks" }),
+                  },
+                  `Accept all ${card.grantAll} files`,
+                ),
+              )
+            : null,
           card.asks.map((ask) =>
             el(
               "div",
@@ -361,31 +378,75 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
                 el("div", { class: "rowlabel" }, "reason · from web chat"),
                 el("div", { class: "rowtext" }, ask.reason),
               ),
-              ask.actionable
+              ask.canGrant || ask.canSearch || ask.canDeny
                 ? el(
                     "div",
                     { class: "buttons" },
-                    el(
-                      "button",
-                      {
-                        class: "btn btn-primary",
-                        type: "button",
-                        title:
-                          "Attach this file to context. Attached context authorizes patches to it.",
-                        onClick: () => post({ type: "grantAsk", id: ask.id }),
-                      },
-                      "Grant",
-                    ),
-                    el(
-                      "button",
-                      {
-                        class: "btn",
-                        type: "button",
-                        onClick: () => post({ type: "denyAsk", id: ask.id }),
-                      },
-                      "Deny…",
-                    ),
+                    ask.canGrant
+                      ? el(
+                          "button",
+                          {
+                            class: "btn btn-primary",
+                            type: "button",
+                            title:
+                              "Attach this file to context. Attached context authorizes patches to it.",
+                            onClick: () => post({ type: "grantAsk", id: ask.id }),
+                          },
+                          "Grant",
+                        )
+                      : null,
+                    ask.canSearch
+                      ? el(
+                          "button",
+                          {
+                            class: "btn btn-primary",
+                            type: "button",
+                            title:
+                              "Runs a fixed-string git grep locally. It returns coordinates, never content, and grants nothing by itself.",
+                            onClick: () => post({ type: "searchAsk", id: ask.id }),
+                          },
+                          ask.hits ? "Search again" : "Search repository",
+                        )
+                      : null,
+                    ask.canDeny
+                      ? el(
+                          "button",
+                          {
+                            class: "btn",
+                            type: "button",
+                            onClick: () => post({ type: "denyAsk", id: ask.id }),
+                          },
+                          "Deny…",
+                        )
+                      : null,
                   )
+                : null,
+              ask.hits
+                ? ask.hits.length
+                  ? el(
+                      "div",
+                      { class: "hits" },
+                      ask.hits.map((hit) =>
+                        el(
+                          "button",
+                          {
+                            class: "hit",
+                            type: "button",
+                            title: `Attach ${hit.path}:${hit.line} as the granted coordinate`,
+                            onClick: () =>
+                              post({
+                                type: "grantAskHit",
+                                id: ask.id,
+                                path: hit.path,
+                                line: hit.line,
+                              }),
+                          },
+                          el("span", { class: "hit-at" }, `${hit.path}:${hit.line}`),
+                          el("span", { class: "hit-excerpt" }, hit.excerpt),
+                        ),
+                      ),
+                    )
+                  : el("div", { class: "hint" }, "No hits — deny with not_found to say so.")
                 : null,
             ),
           ),
@@ -779,6 +840,7 @@ function renderComposer(): void {
     return;
   }
   const open = state.openTurns;
+  const sourceChips = state.chips.filter((chip) => chip.kind === "source").length;
   const chips = el(
     "div",
     { class: "composer-chips" },
@@ -799,6 +861,18 @@ function renderComposer(): void {
         ),
       ),
     ),
+    sourceChips >= 2
+      ? el(
+          "button",
+          {
+            class: "chip chip-clear",
+            type: "button",
+            title: "Remove every attached source selection. Skills stay.",
+            onClick: () => post({ type: "clearContext" }),
+          },
+          "× clear sources",
+        )
+      : null,
     state.preview
       ? el(
           "span",

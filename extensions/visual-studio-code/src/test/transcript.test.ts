@@ -117,6 +117,86 @@ test("buildTranscript pairs operator and model views from persisted artifacts", 
   assert.equal(second?.model, undefined);
 });
 
+test("every pending ask keeps a real affordance, and grant-all counts only file asks", async () => {
+  const asksResponse = JSON.stringify({
+    turnId: "0001",
+    status: "needs_context",
+    summary: "Need more",
+    actions: [
+      {
+        type: "request_context",
+        requests: [
+          { ask: "file", path: "b.txt", reason: "need b" },
+          { ask: "file", path: "c.txt", reason: "need c" },
+          { ask: "search", query: "needle", reason: "find it" },
+        ],
+      },
+      {
+        type: "request_command",
+        argv: ["git", "status"],
+        purpose: "inspect",
+        expect: "both",
+      },
+    ],
+    continuation: null,
+  });
+  const artifacts = new Map([
+    ["0001/request.json", request("0001")],
+    ["0001/response.json", asksResponse],
+  ]);
+  const ledger = [
+    { id: "0001.0.0", turnId: "0001", kind: "file", display: "b.txt", reason: "need b", status: "pending" },
+    { id: "0001.0.1", turnId: "0001", kind: "file", display: "c.txt", reason: "need c", status: "granted" },
+    { id: "0001.0.2", turnId: "0001", kind: "search", display: 'search "needle"', reason: "find it", status: "pending" },
+    { id: "0001.1.0", turnId: "0001", kind: "command", display: '["git","status"]', reason: "inspect", status: "pending" },
+  ];
+  const sources: TranscriptSources = {
+    events: [
+      { type: "request_built", turnId: "0001" },
+      { type: "response_accepted", turnId: "0001" },
+    ],
+    state: stateWith({ askLedger: ledger }),
+    read: (turnId, name) => {
+      const held = artifacts.get(`${turnId}/${name}`);
+      if (held === undefined) return Promise.reject(new Error("missing"));
+      return Promise.resolve(held);
+    },
+    templateIdOf: () => "implement",
+    hitsFor: (askId) =>
+      askId === "0001.0.2" ? [{ path: "a.txt", line: 2, excerpt: "needle here" }] : undefined,
+  };
+  const views = await buildTranscript(sources);
+  const [contextCard, commandCard] = views[0]!.model!.actions;
+  const [fileAsk, grantedAsk, searchAsk] = contextCard!.asks;
+  assert.deepEqual(
+    [fileAsk!.canGrant, fileAsk!.canSearch, fileAsk!.canDeny],
+    [true, false, true],
+  );
+  // A resolved ask offers nothing further.
+  assert.deepEqual(
+    [grantedAsk!.canGrant, grantedAsk!.canSearch, grantedAsk!.canDeny],
+    [false, false, false],
+  );
+  // A pending search ask searches and denies, never blind-grants, and carries its local hits.
+  assert.deepEqual(
+    [searchAsk!.canGrant, searchAsk!.canSearch, searchAsk!.canDeny],
+    [false, true, true],
+  );
+  assert.deepEqual(searchAsk!.hits, [{ path: "a.txt", line: 2, excerpt: "needle here" }]);
+  // A pending command ask cannot run from the sidebar, but it can be refused.
+  const commandAsk = commandCard!.asks[0]!;
+  assert.deepEqual(
+    [commandAsk.canGrant, commandAsk.canSearch, commandAsk.canDeny],
+    [false, false, true],
+  );
+  // Only one file ask is still grantable, so the one-gesture button is not offered.
+  assert.equal(contextCard!.grantAll, 0);
+  // With both file asks pending, it is.
+  ledger[1]!.status = "pending";
+  const again = await buildTranscript(sources);
+  assert.equal(again[0]!.model!.actions[0]!.grantAll, 2);
+});
+
 test("an applied patch retires its review buttons even while the review is held", async () => {
   const artifacts = new Map([
     ["0001/request.json", request("0001")],

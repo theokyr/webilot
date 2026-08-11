@@ -8,7 +8,7 @@ Each turn renders as a pair of bubbles: yours carries the task, the attached con
 
 ## Attaching context
 
-Everything the next message carries is visible as chips above the composer, each removable.
+Everything the next message carries is visible as chips above the composer, each removable; **× clear sources** drops every source selection at once. Sending consumes the source chips: the message you just copied carries those bytes, so the staging area starts empty for the next turn — whatever the reply's status — while skills, the answer style, and the system prompt stay attached to the chat. Retrying an open turn re-copies its persisted request and needs nothing re-staged.
 
 - **Editor**: select lines, right-click → **Webilot: Add Lines to Context** for an exact range, or **Webilot: Add to Context** for the whole file.
 - **Explorer**: right-click any file _or folder_ → **Webilot: Add to Context**. Folders expand to their tracked files, with a confirmation above 25.
@@ -23,6 +23,10 @@ Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as ins
 - Adding a `SKILL.md` through any _file_ gesture asks whether you meant the skill or the source file — attaching it as source is the one way to authorize the model to patch the skill itself, so nothing converts silently.
 - **Webilot: Attach Skills…** (command palette or ＋ menu) toggles any discovered skill.
 - **Webilot: Import Skill…** copies a `SKILL.md` — or a folder holding one — from anywhere on disk into this repository's `.github/skills/`, then attaches it.
+
+## Context asks
+
+When a reply asks for more context, every pending ask carries a working affordance in its card. A file ask offers **Grant** — and **Accept all N files** grants every pending file ask in one click when there are several. A search ask offers **Search repository**, which runs the fixed-string `git grep` locally and lists its hits; clicking a hit grants that exact `path:line` coordinate, and the model can ask wider from there. Every pending ask, command asks included, offers **Deny…** with a typed reason that is carried forward so the chat stops re-asking. Granted files travel with the next message you send.
 
 ## Patches
 

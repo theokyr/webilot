@@ -16,6 +16,7 @@ import type {
   DiffLineView,
   ModelTurnView,
   OperatorTurnView,
+  SearchHitView,
   TurnView,
 } from "./protocol.js";
 
@@ -148,12 +149,21 @@ const card = (title: string, badges: string[], rows: ActionRowView[]): ActionCar
   asks: [],
   diff: [],
   offerApply: false,
+  grantAll: 0,
 });
 
-function askView(id: string, ledger: AskEntry[], reason: string, fallback: string): AskView {
+function askView(
+  id: string,
+  ledger: AskEntry[],
+  reason: string,
+  fallback: string,
+  hitsFor?: (askId: string) => SearchHitView[] | undefined,
+): AskView {
   // `<turnId>.<actionIndex>.<askIndex>` is the harness's own identifier. A miss shows no local
   // resolution rather than re-parsing the model's own string into a path.
   const entry = ledger.find((e) => e.id === id);
+  const pending = entry?.status === "pending";
+  const hits = pending && entry.kind === "search" ? hitsFor?.(id) : undefined;
   return {
     id,
     kind: entry?.kind ?? fallback,
@@ -161,7 +171,12 @@ function askView(id: string, ledger: AskEntry[], reason: string, fallback: strin
     status: entry?.status ?? "unresolved",
     ...(entry?.refusal ? { refusal: entry.refusal } : {}),
     reason,
-    actionable: entry?.status === "pending" && entry.kind === "file",
+    // Every pending ask keeps at least one real affordance: a file ask grants, a search ask
+    // searches, and any of them — command asks included — can be refused with a typed reason.
+    canGrant: pending && entry.kind === "file",
+    canSearch: pending && entry.kind === "search",
+    canDeny: pending,
+    ...(hits ? { hits } : {}),
   };
 }
 
@@ -170,6 +185,7 @@ export function actionCards(
   state: SessionState,
   activeReviewedTurn: string | undefined,
   applied: boolean,
+  hitsFor?: (askId: string) => SearchHitView[] | undefined,
 ): ActionCardView[] {
   const turnId = response.turnId;
   return response.actions.map((action, index) => {
@@ -199,18 +215,25 @@ export function actionCards(
           offerApply: Boolean(review) && !applied,
         };
       }
-      case "request_context":
+      case "request_context": {
+        const asks = action.requests.map((ask, askIndex) =>
+          askView(
+            `${turnId}.${index}.${askIndex}`,
+            state.askLedger,
+            ask.reason,
+            "ask" in ask ? ask.ask : "file",
+            hitsFor,
+          ),
+        );
         return {
           ...card("context asks", [`${action.requests.length} ask(s)`], []),
-          asks: action.requests.map((ask, askIndex) =>
-            askView(
-              `${turnId}.${index}.${askIndex}`,
-              state.askLedger,
-              ask.reason,
-              "ask" in ask ? ask.ask : "file",
-            ),
-          ),
+          asks,
+          // One gesture is only worth offering when it saves gestures.
+          grantAll: asks.filter((ask) => ask.canGrant).length >= 2
+            ? asks.filter((ask) => ask.canGrant).length
+            : 0,
         };
+      }
       case "request_command":
         return {
           ...card(
@@ -228,7 +251,7 @@ export function actionCards(
             ],
           ),
           danger: true,
-          asks: [askView(`${turnId}.${index}.0`, state.askLedger, action.purpose, "command")],
+          asks: [askView(`${turnId}.${index}.0`, state.askLedger, action.purpose, "command", hitsFor)],
         };
       case "compaction":
         return card(
@@ -268,6 +291,8 @@ export interface TranscriptSources {
   read: (turnId: string, name: string) => Promise<string>;
   /** Maps a template's exact body back to its identifier by byte-equal join, never by pattern. */
   templateIdOf: (text: string) => string | undefined;
+  /** Hits the operator's own local search produced for a pending search ask, if any. */
+  hitsFor?: (askId: string) => SearchHitView[] | undefined;
 }
 
 export async function buildTranscript(sources: TranscriptSources): Promise<TurnView[]> {
@@ -314,7 +339,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
         stale: at.stale,
         applied: at.applied,
         ...(at.answeredAt ? { answeredAt: at.answeredAt } : {}),
-        actions: actionCards(response, sources.state, reviewed, at.applied),
+        actions: actionCards(response, sources.state, reviewed, at.applied, sources.hitsFor),
         ...(response.continuation === null ? {} : { continuation: response.continuation }),
       };
       view.model = model;
