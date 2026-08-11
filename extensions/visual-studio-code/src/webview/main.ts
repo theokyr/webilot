@@ -77,7 +77,11 @@ const clock = (iso: string): string => {
 };
 
 const tokens = (count: number): string =>
-  count >= 10_000 ? `${Math.round(count / 1000)}k` : count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+  count >= 10_000
+    ? `${Math.round(count / 1000)}k`
+    : count >= 1000
+      ? `${(count / 1000).toFixed(1)}k`
+      : String(count);
 
 /* ── state ───────────────────────────────────────────────────────────────────────────────── */
 
@@ -366,7 +370,8 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
                       {
                         class: "btn btn-primary",
                         type: "button",
-                        title: "Attach this file to context. Attached context authorizes patches to it.",
+                        title:
+                          "Attach this file to context. Attached context authorizes patches to it.",
                         onClick: () => post({ type: "grantAsk", id: ask.id }),
                       },
                       "Grant",
@@ -540,7 +545,7 @@ function renderFeedback(): void {
     notice
       ? el(
           "div",
-          { class: `banner banner-${notice.tone}`, },
+          { class: `banner banner-${notice.tone}` },
           el("span", { class: "banner-body" }, notice.text),
         )
       : null,
@@ -554,11 +559,7 @@ function renderFeedback(): void {
             "div",
             { class: "stages" },
             STAGES.map((name) =>
-              el(
-                "span",
-                { class: `pill ${name === rejection.stage ? "pill-danger" : ""}` },
-                name,
-              ),
+              el("span", { class: `pill ${name === rejection.stage ? "pill-danger" : ""}` }, name),
             ),
           ),
           rejection.errors.map((error) =>
@@ -857,11 +858,7 @@ function renderComposer(): void {
           { class: "btn", type: "button", onClick: () => post({ type: "readClipboard" }) },
           "⇤ Read clipboard",
         ),
-        el(
-          "button",
-          { class: "btn btn-primary", type: "button", onClick: accept },
-          "Accept reply",
-        ),
+        el("button", { class: "btn btn-primary", type: "button", onClick: accept }, "Accept reply"),
       ),
       el(
         "span",

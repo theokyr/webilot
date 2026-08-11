@@ -99,8 +99,7 @@ export function turnFacts(events: EventLike[]): Map<string, TurnFacts> {
 export function turnIds(events: EventLike[]): string[] {
   const ids = new Set<string>();
   for (const event of events)
-    if (event.type === "request_built" && typeof event.turnId === "string")
-      ids.add(event.turnId);
+    if (event.type === "request_built" && typeof event.turnId === "string") ids.add(event.turnId);
   return [...ids].sort((a, b) => Number(a) - Number(b));
 }
 
@@ -125,7 +124,11 @@ export function diffLines(unifiedDiff: string): DiffLineView[] {
   });
 }
 
-export function diffStats(unifiedDiff: string): { files: number; additions: number; deletions: number } {
+export function diffStats(unifiedDiff: string): {
+  files: number;
+  additions: number;
+  deletions: number;
+} {
   let files = 0;
   let additions = 0;
   let deletions = 0;
@@ -276,9 +279,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
     const at = facts.get(turnId) ?? { ...NOTHING };
     const view: TurnView = { turnId };
     try {
-      const request = JSON.parse(
-        await sources.read(turnId, "request.json"),
-      ) as RequestArtifact;
+      const request = JSON.parse(await sources.read(turnId, "request.json")) as RequestArtifact;
       const openTurn = open.get(turnId);
       const operator: OperatorTurnView = {
         turnId,
@@ -304,9 +305,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
       view.error = `This request artifact is unreadable: ${String(cause)}`;
     }
     try {
-      const response = JSON.parse(
-        await sources.read(turnId, "response.json"),
-      ) as ResponseArtifact;
+      const response = JSON.parse(await sources.read(turnId, "response.json")) as ResponseArtifact;
       const model: ModelTurnView = {
         turnId,
         status: response.status,

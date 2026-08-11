@@ -190,7 +190,5 @@ const COMMANDS = new Set<WebviewCommand["type"]>([
 export function isWebviewCommand(value: unknown): value is WebviewCommand {
   if (!value || typeof value !== "object") return false;
   const message = value as Record<string, unknown>;
-  return (
-    typeof message.type === "string" && COMMANDS.has(message.type as WebviewCommand["type"])
-  );
+  return typeof message.type === "string" && COMMANDS.has(message.type as WebviewCommand["type"]);
 }

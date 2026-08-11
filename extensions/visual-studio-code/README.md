@@ -11,7 +11,7 @@ Each turn renders as a pair of bubbles: yours carries the task, the attached con
 Everything the next message carries is visible as chips above the composer, each removable.
 
 - **Editor**: select lines, right-click → **Webilot: Add Lines to Context** for an exact range, or **Webilot: Add to Context** for the whole file.
-- **Explorer**: right-click any file *or folder* → **Webilot: Add to Context**. Folders expand to their tracked files, with a confirmation above 25.
+- **Explorer**: right-click any file _or folder_ → **Webilot: Add to Context**. Folders expand to their tracked files, with a confirmation above 25.
 - **Editor tab**: right-click a tab → **Webilot: Add to Context**.
 - **Composer**: the **＋** menu offers a fuzzy multi-select over all tracked files, plus skills, acceptance criteria, the system prompt, the answer style, and handoff.
 
@@ -20,7 +20,7 @@ Everything the next message carries is visible as chips above the composer, each
 Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as instruction context — selecting one never authorizes a patch to its file.
 
 - Right-click a `SKILL.md` in the explorer → **Webilot: Attach Skill**.
-- Adding a `SKILL.md` through any *file* gesture asks whether you meant the skill or the source file — attaching it as source is the one way to authorize the model to patch the skill itself, so nothing converts silently.
+- Adding a `SKILL.md` through any _file_ gesture asks whether you meant the skill or the source file — attaching it as source is the one way to authorize the model to patch the skill itself, so nothing converts silently.
 - **Webilot: Attach Skills…** (command palette or ＋ menu) toggles any discovered skill.
 - **Webilot: Import Skill…** copies a `SKILL.md` — or a folder holding one — from anywhere on disk into this repository's `.github/skills/`, then attaches it.
 

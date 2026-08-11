@@ -110,7 +110,9 @@ export class WebilotController implements vscode.Disposable {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "out")],
     };
-    const script = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "out", "webview.js"));
+    const script = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, "out", "webview.js"),
+    );
     webview.html = shell(webview.cspSource, script.toString(), randomUUID().replaceAll("-", ""));
     webview.onDidReceiveMessage((message: unknown) => void this.receiveMessage(message));
     this.sinks.add(webview);
@@ -198,9 +200,7 @@ export class WebilotController implements vscode.Disposable {
       await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
       if (routed.length)
         this.notice(
-          added
-            ? `Attached ${added} file(s)`
-            : "Everything in that selection was already attached",
+          added ? `Attached ${added} file(s)` : "Everything in that selection was already attached",
         );
       await this.publish(engine);
     });
@@ -255,9 +255,9 @@ export class WebilotController implements vscode.Disposable {
         (name) => !wanted.has(name.toLowerCase()),
       ))
         await engine.removeSkill(name);
-      for (const name of picked.map((item) => item.label).filter(
-        (name) => !selected.has(name.toLowerCase()),
-      ))
+      for (const name of picked
+        .map((item) => item.label)
+        .filter((name) => !selected.has(name.toLowerCase())))
         await engine.addSkill(name);
       await this.publish(engine);
     });
@@ -599,10 +599,7 @@ export class WebilotController implements vscode.Disposable {
       const wanted = new Set(picked.map((item) => item.label));
       // Whole-file picks only manage whole-file selections; line ranges stay untouched.
       for (const selection of [...engine.state.selections])
-        if (
-          selection.start === undefined &&
-          !wanted.has(normalizeRepositoryPath(selection.path))
-        )
+        if (selection.start === undefined && !wanted.has(normalizeRepositoryPath(selection.path)))
           await engine.removeSelection(selectionLabel(selection));
       const fresh = picked.map((item) => item.label).filter((file) => !attached.has(file));
       const routed = await this.routeSkillFiles(engine, fresh);
@@ -668,13 +665,13 @@ export class WebilotController implements vscode.Disposable {
       "",
       `Included (${preview.included.length}): ${preview.included.map((x) => x.label).join(", ")}`,
       ...(preview.omitted.length
-        ? [`Omitted whole for budget (${preview.omitted.length}): ${preview.omitted.map((x) => x.label).join(", ")}`]
+        ? [
+            `Omitted whole for budget (${preview.omitted.length}): ${preview.omitted.map((x) => x.label).join(", ")}`,
+          ]
         : []),
       `Patch authorization: ${preview.allowedPaths.join(", ") || "none — a reply may not patch anything"}`,
       ...(preview.secretWarnings.length
-        ? [
-            `Secret scan (indicative only): ${preview.secretWarnings.join(", ")}`,
-          ]
+        ? [`Secret scan (indicative only): ${preview.secretWarnings.join(", ")}`]
         : []),
     ].join("\n");
     const choice = await vscode.window.showWarningMessage(
@@ -692,19 +689,14 @@ export class WebilotController implements vscode.Disposable {
       [
         `Message ${built.turnId} is on your clipboard — paste it into your chat.`,
         ...built.warnings,
-        ...(built.secretWarnings.length
-          ? [`Secret scan: ${built.secretWarnings.join(", ")}`]
-          : []),
+        ...(built.secretWarnings.length ? [`Secret scan: ${built.secretWarnings.join(", ")}`] : []),
       ].join(" "),
     );
   }
 
   /** Re-discloses a persisted open turn. Reads the artifact first; allocates nothing. */
   private async copyGate(engine: Engine, turnId: string): Promise<void> {
-    const raw = await engine.store.readArtifact(
-      engine.state.sessionId,
-      `${turnId}_request.json`,
-    );
+    const raw = await engine.store.readArtifact(engine.state.sessionId, `${turnId}_request.json`);
     const persisted = JSON.parse(raw) as {
       context: { label: string }[];
       constraints: { allowedPaths: string[] };
@@ -933,13 +925,11 @@ export class WebilotController implements vscode.Disposable {
             kind: "skill" as const,
           })),
         ];
-        message.templates = Object.keys(templates).map(
-          (id): TemplateView => ({
-            id,
-            text: templates[id as keyof typeof templates],
-            selected: id === state.template,
-          }),
-        );
+        message.templates = Object.keys(templates).map((id): TemplateView => ({
+          id,
+          text: templates[id as keyof typeof templates],
+          selected: id === state.template,
+        }));
         message.openTurns = state.openTurns.map((turn) => ({
           turnId: turn.turnId,
           attempts: turn.attempts,
@@ -959,9 +949,7 @@ export class WebilotController implements vscode.Disposable {
             dirty: inspected.dirty,
           };
         const events = await active.store.readEvents(state.sessionId);
-        const byText = new Map(
-          Object.entries(templates).map(([id, text]) => [text, id] as const),
-        );
+        const byText = new Map(Object.entries(templates).map(([id, text]) => [text, id] as const));
         message.transcript = await buildTranscript({
           events,
           state,
