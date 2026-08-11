@@ -92,6 +92,8 @@ test("a refusal rides into the next request as evidence and is dropped once the 
       ),
     );
 
+    // The first build consumed a.txt; the refusal must ride regardless of what is re-staged.
+    await engine.addSelection({ path: "a.txt" });
     const next = (await engine.buildRequest()).request;
     const carried = next.context.find((item) => item.label === `rejection:${first.turnId}`);
     assert.equal(carried?.kind, "evidence");

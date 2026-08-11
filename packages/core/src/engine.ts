@@ -652,6 +652,17 @@ export class Engine {
       included: this.state.projection.included,
       omitted: this.state.projection.omitted,
     });
+    // Source context is spent by the build: the chat that receives this request holds those bytes,
+    // and the persisted request — not the staging area — authorizes its patches and its retries.
+    // Staged selections therefore carry only what the *next* message should add, whatever status
+    // the reply comes back with. Skills, template, and system prompt are per-chat and stay.
+    // Not `change()`: consumption must not invalidate the projection this build just wrote.
+    // A compaction turn packs turn history instead of source, so it consumes nothing.
+    if (this.state.template !== "compact" && this.state.selections.length) {
+      const consumed = this.state.selections.map(selectionLabel);
+      this.state.selections = [];
+      await this.store.commit(this.state, { type: "context_consumed", turnId, labels: consumed });
+    }
     if (packed.handoff) {
       const through = this.state.handoff?.throughTurnId ?? turnId;
       delete this.state.handoff;
@@ -802,9 +813,16 @@ export class Engine {
       );
       const resolutions: AskResolution[] = [];
       const compactions: Compaction[] = [];
+      // What this turn's own request already carried as source. Consumed staging can no longer
+      // catch a model re-asking for a file it was just given, so the request's labels do.
+      const suppliedSource = new Set(
+        request.context.filter((x) => x.kind === "source").map((x) => x.label),
+      );
       for (const [index, action] of response.actions.entries()) {
         if (action.type === "request_context")
-          resolutions.push(...resolveContextAsks(turnId, index, action, this.state.selections));
+          resolutions.push(
+            ...resolveContextAsks(turnId, index, action, this.state.selections, suppliedSource),
+          );
         else if (action.type === "request_command")
           resolutions.push(resolveCommandAsk(turnId, index, action));
         else if (action.type === "compaction") {
@@ -967,9 +985,41 @@ export class Engine {
     const selection = override ?? (await this.resolutionFor(entry))?.selection;
     if (!selection)
       throw new Error(`Ask cannot be granted as a source selection: ${entry.display}`);
-    await this.addSelection(selection);
+    try {
+      await this.addSelection(selection);
+    } catch (cause) {
+      // Two asks resolving to the same coordinates ask for one thing. The second grant's intent
+      // — this item is in context — is already satisfied, so it succeeds rather than erroring.
+      if (!String(cause).includes("already selected")) throw cause;
+    }
     entry.status = "granted";
     await this.store.commit(this.state, { type: "ask_granted", id, display: entry.display });
+  }
+  /**
+   * Grants every pending `file` ask in one operator gesture. Search asks still need their
+   * coordinates picked and command asks their own approval, so both are left untouched. A grant
+   * that fails locally — the file has since vanished, say — skips that ask and reports it
+   * instead of aborting the rest.
+   */
+  async grantAllAsks(): Promise<{
+    granted: string[];
+    failed: { id: string; display: string; error: string }[];
+  }> {
+    const pending = this.state.askLedger.filter(
+      (entry) => entry.status === "pending" && entry.kind === "file",
+    );
+    if (!pending.length) throw new Error("No file asks are pending");
+    const granted: string[] = [];
+    const failed: { id: string; display: string; error: string }[] = [];
+    for (const entry of pending) {
+      try {
+        await this.grantAsk(entry.id);
+        granted.push(entry.display);
+      } catch (cause) {
+        failed.push({ id: entry.id, display: entry.display, error: (cause as Error).message });
+      }
+    }
+    return { granted, failed };
   }
   async denyAsk(id: string, refusal: Refusal): Promise<void> {
     const entry = this.ask(id);

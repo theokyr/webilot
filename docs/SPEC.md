@@ -111,6 +111,8 @@ A session has an immutable protocol ID and MAY have a mutable local name. State 
 
 `openTurns`, the ask ledger, recorded compactions, and chat-epoch metadata MUST survive task, criteria, system-prompt, template, selection, and skill changes. Only the packing projection and the accepted response, patch, and patch review are invalidated by such a change.
 
+Source selections are the staging area for the next message, and a successful build consumes them: after the request artifact and its `request_built` event are recorded, the selections MUST be cleared with their own `context_consumed` event naming the turn and the consumed labels. Consumption is not a selection change in the sense above — it MUST NOT invalidate the projection the build just wrote — and it MUST NOT depend on the status of any later reply: the persisted request, not the staging area, authorizes that turn's patches and re-copies. Skill selections, template, task, and system prompt persist across builds. A compaction build packs turn history instead of source and MUST consume nothing.
+
 `activeRequest` names the request that authorized the currently accepted response and patch. It is not the outstanding request; outstanding requests are enumerated by `openTurns`.
 
 Chat-epoch metadata is local operator affordance. It MUST NOT enter a protocol envelope, for the same reason a local session name MUST NOT.
@@ -133,7 +135,7 @@ Source context reaching EOF MUST encode whether the file has a final newline usi
 
 ### 5.3 Session Events
 
-Every meaningful state transition and external process result MUST append a typed event. Recoverable event categories include session creation, naming, copying and switching; task, criteria, system-prompt, and template changes; context and skill additions/removals; request construction; request re-copy and outbound disclosure; turn discard, expiry, and labelling; candidate receipt prior to binding; raw response receipt; repair; rejection or acceptance; ask resolution, grant, and refusal; command approval and execution; compaction acceptance; handoff inclusion; chat port; continuation clearing; patch check; and patch application.
+Every meaningful state transition and external process result MUST append a typed event. Recoverable event categories include session creation, naming, copying and switching; task, criteria, system-prompt, and template changes; context and skill additions/removals; request construction and context consumption; request re-copy and outbound disclosure; turn discard, expiry, and labelling; candidate receipt prior to binding; raw response receipt; repair; rejection or acceptance; ask resolution, grant, and refusal; command approval and execution; compaction acceptance; handoff inclusion; chat port; continuation clearing; patch check; and patch application.
 
 A rejection event MUST record the refusing stage and the enumerated error codes alongside its human-readable sentence, so the event log explains a refusal without re-parsing prose. Disclosing a rejection notice to the operator MUST append its own event, as an outbound request re-copy does.
 
@@ -207,7 +209,11 @@ A glob MUST NOT appear as a `file` ask path and MUST NOT expand into selections.
 
 Search MUST be fixed-string, never regular-expression: a model-supplied pattern is an unreviewable disclosure filter and an unbounded-backtracking hazard. Results MUST be path, line, and a byte-capped excerpt.
 
-Granting a `file` ask MUST proceed through ordinary source selection, so authorization continues to derive only from selected source context. Approving one ask MUST NOT discard the remaining asks of the response that carried them: the ask ledger and the persisted response artifact, not the accepted-response slot, are the authority for resolving them. An ask naming an already-selected item MUST resolve as a duplicate rather than an error.
+Granting a `file` ask MUST proceed through ordinary source selection, so authorization continues to derive only from selected source context. Approving one ask MUST NOT discard the remaining asks of the response that carried them: the ask ledger and the persisted response artifact, not the accepted-response slot, are the authority for resolving them. An ask naming an already-selected item — or an item the bound turn's own request already packed as source, judged by exact generated label so the comparison can only refuse, never authorize — MUST resolve as a duplicate. Two pending asks resolving to one coordinate both grant; the selection exists once, and the second grant is satisfied rather than an error.
+
+A UI MAY offer granting every pending `file` ask in one operator gesture. Each grant in that gesture MUST proceed through ordinary source selection exactly as an individual grant would, a per-ask local failure MUST skip that ask and be reported rather than abort the rest, and the gesture MUST NOT touch search or command asks, which keep their own explicit flows.
+
+Every surface that renders a pending ask MUST offer at least one real action for it: a `file` ask grants or denies, a `search` ask searches locally or denies, and a `command` ask denies wherever execution or output attachment is unavailable. Rendering a pending ask with no affordance, or an affordance that does not function, is advertising the harness cannot honor. Running a search leaves the ask pending; granting it takes an explicit operator-picked coordinate, and each returned hit SHOULD be offered as one such coordinate.
 
 Refusals MUST be carried forward for the life of the session as an evidence item so the model does not re-request them; grants MUST NOT be carried beyond the turn that supplied them.
 
@@ -265,7 +271,7 @@ The most recent refusal MUST also be available to the next request the session b
 
 The reference workflow exposes `implement`, `investigate`, `repair-patch`, `review`, and `compact` templates. A template supplies stable behavioral instructions while the task and acceptance criteria describe the current goal. The `compact` template is the dedicated compaction template of §6.6: it packs turn history instead of source selections, so its `allowedPaths` is empty and it authorizes nothing.
 
-Changing task, criteria, system prompt, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn. Re-copying an already-built request MUST NOT allocate a turn.
+Changing task, criteria, system prompt, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn and consumes the staged source selections per §5.1. Re-copying an already-built request MUST NOT allocate a turn and MUST NOT consume anything.
 
 Changing the task MUST clear any carried continuation, because a continuation written for an abandoned task would otherwise ride into an unrelated request.
 
@@ -488,7 +494,7 @@ A session MAY have several open turns. A rejected response consumes none of them
 
 The UI behaves more like a persistent Git tool than a chat transcript. It renders session and task identity, selected template and context, included/omitted packing, estimated token pressure, the open turns and which of them a build or copy defaults to, response status, actions, and diagnostics. A command prompt remains available at the bottom.
 
-Recoverable commands include session listing, naming, creation, copying and resume; task, criteria, system-prompt, and template editing; adding/removing source context and skills; request building/copying; open-turn listing, labelling and discard; request re-copy; continuation clearing; handoff arming and preview; compaction; ask grant and denial; command-output attachment; response import; patch checking; and explicit patch application.
+Recoverable commands include session listing, naming, creation, copying and resume; task, criteria, system-prompt, and template editing; adding/removing source context and skills; request building/copying; open-turn listing, labelling and discard; request re-copy; continuation clearing; handoff arming and preview; compaction; ask grant — singly, narrowed, or every pending file ask at once — local search-ask execution, and denial; command-output attachment; response import; patch checking; and explicit patch application.
 
 Other adapters MAY present these operations differently, but each MUST expose the same disclosure gate before any outbound copy, the same distinction between locally derived facts and model prose, and the same requirement of an explicit action before a patch is applied.
 

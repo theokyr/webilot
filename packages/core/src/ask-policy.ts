@@ -47,6 +47,10 @@ export function resolveContextAsks(
   actionIndex: number,
   action: RequestContextAction,
   selections: SourceSelection[],
+  // Labels of source items the bound request itself packed. Comparing against a generated label
+  // polices a claim — it can only refuse an ask, never authorize one — so the turn that already
+  // carried a file refuses a re-ask for it even after the staged selection was consumed.
+  suppliedLabels: ReadonlySet<string> = new Set(),
 ): AskResolution[] {
   const selected = new Set(selections.map(selectionLabel));
   return action.requests.map((raw, askIndex) => {
@@ -91,7 +95,7 @@ export function resolveContextAsks(
       return refuse("unsafe_path", (e as Error).message);
     }
     const display = selectionLabel(selection);
-    if (selected.has(display)) return refuse("duplicate", display);
+    if (selected.has(display) || suppliedLabels.has(display)) return refuse("duplicate", display);
     return { entry: { ...base, kind: "file", display, status: "pending" }, selection };
   });
 }

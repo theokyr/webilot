@@ -186,6 +186,8 @@ test("a partial response carries its continuation into the next request verbatim
         }),
       ),
     );
+    // The first build consumed a.txt; re-staging it must not disturb the carried continuation.
+    await engine.addSelection({ path: "a.txt" });
     const second = (await engine.buildRequest()).request;
     const carried = second.context.find((item) => item.label === `continuation:${first.turnId}`);
     assert.equal(carried?.content, "resume from step 3");

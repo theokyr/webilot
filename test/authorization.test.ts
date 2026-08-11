@@ -72,20 +72,19 @@ test("repeated selections of one file authorize that path exactly once", async (
     await engine.setTask("t");
     await engine.addSelection({ path: "a.txt", start: 1, end: 1 });
     await engine.addSelection({ path: "a.txt", start: 3, end: null });
+    await assert.rejects(
+      engine.addSelection({ path: "a.txt", start: 1, end: 1 }),
+      /already selected/,
+    );
     const { request } = await engine.buildRequest();
     assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
     assert.deepEqual(
       request.context.filter((item) => item.kind === "source").map((item) => item.label),
       ["a.txt:1", "a.txt:3-"],
     );
-    assert.deepEqual((await store.load(engine.state.sessionId)).selections, [
-      { path: "a.txt", start: 1, end: 1 },
-      { path: "a.txt", start: 3, end: null },
-    ]);
-    await assert.rejects(
-      engine.addSelection({ path: "a.txt", start: 1, end: 1 }),
-      /already selected/,
-    );
+    // Building consumed the staged selections: the persisted request, not the staging area,
+    // now carries the authorization.
+    assert.deepEqual((await store.load(engine.state.sessionId)).selections, []);
   } finally {
     await store.release();
     await rm(root, { recursive: true, force: true });
@@ -252,7 +251,7 @@ test("an armed handoff cannot launder authorization for a path it names", async 
       ),
     );
     await engine.apply();
-    await engine.removeSelection("b.txt");
+    // b.txt was consumed by the first build; only a.txt is staged for the handoff turn.
     await engine.addSelection({ path: "a.txt" });
     await engine.armHandoff(true);
     const { request } = await engine.buildRequest();

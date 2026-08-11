@@ -25,6 +25,7 @@ test("the thin system prompt is editable, optional, digest-bound, and non-author
 
     await engine.setSystemPrompt("  Keep hunks exact.  ");
     assert.deepEqual(ids(engine), [first.turnId]);
+    await engine.addSelection({ path: "a.txt" });
     const edited = (await engine.buildRequest()).request;
     assert.equal(
       edited.context.find((item) => item.label === "system:operator")?.content,
@@ -102,7 +103,8 @@ test("a stale open turn is judged by its own request, not the newest one", async
       maxFiles: 5,
     });
     await later.open(engine.state.sessionId);
-    await later.removeSelection("a.txt");
+    // The first build consumed its selections; the newest turn stages its own set.
+    await later.addSelection({ path: "b.txt" });
     await later.addSelection({ path: "c.txt" });
     const newest = (await later.buildRequest()).request;
     assert.deepEqual(newest.constraints.allowedPaths, ["b.txt", "c.txt"]);
