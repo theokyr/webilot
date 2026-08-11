@@ -166,6 +166,7 @@ export function actionCards(
   response: ResponseArtifact,
   state: SessionState,
   activeReviewedTurn: string | undefined,
+  applied: boolean,
 ): ActionCardView[] {
   const turnId = response.turnId;
   return response.actions.map((action, index) => {
@@ -178,9 +179,11 @@ export function actionCards(
             "patch",
             [
               `${stats.files} file(s) · +${stats.additions} −${stats.deletions}`,
-              review
-                ? "verified locally"
-                : "no local patch review is held for this turn",
+              applied
+                ? "applied to the worktree"
+                : review
+                  ? "verified locally"
+                  : "no local patch review is held for this turn",
             ],
             [
               chat("summary", action.summary),
@@ -188,7 +191,9 @@ export function actionCards(
             ],
           ),
           diff: diffLines(action.unifiedDiff),
-          offerApply: Boolean(review),
+          // An applied patch retires its buttons: the worktree already contains the change, so
+          // the preview would stage patched files and git would rightly refuse the re-apply.
+          offerApply: Boolean(review) && !applied,
         };
       }
       case "request_context":
@@ -310,7 +315,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
         stale: at.stale,
         applied: at.applied,
         ...(at.answeredAt ? { answeredAt: at.answeredAt } : {}),
-        actions: actionCards(response, sources.state, reviewed),
+        actions: actionCards(response, sources.state, reviewed, at.applied),
         ...(response.continuation === null ? {} : { continuation: response.continuation }),
       };
       view.model = model;

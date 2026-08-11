@@ -20,6 +20,7 @@ Everything the next message carries is visible as chips above the composer, each
 Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as instruction context — selecting one never authorizes a patch to its file.
 
 - Right-click a `SKILL.md` in the explorer → **Webilot: Attach Skill**.
+- Adding a `SKILL.md` through any *file* gesture asks whether you meant the skill or the source file — attaching it as source is the one way to authorize the model to patch the skill itself, so nothing converts silently.
 - **Webilot: Attach Skills…** (command palette or ＋ menu) toggles any discovered skill.
 - **Webilot: Import Skill…** copies a `SKILL.md` — or a folder holding one — from anywhere on disk into this repository's `.github/skills/`, then attaches it.
 

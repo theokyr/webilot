@@ -165,9 +165,10 @@ export class WebilotController implements vscode.Disposable {
         } else paths.push(located.relative);
       }
       if (!paths.length) throw new Error("The selection contains no repository files");
-      if (paths.length > 25) {
+      const routed = await this.routeSkillFiles(engine, paths);
+      if (routed.length > 25) {
         const choice = await vscode.window.showWarningMessage(
-          `Attach ${paths.length} files to Webilot context?`,
+          `Attach ${routed.length} files to Webilot context?`,
           {
             modal: true,
             detail:
@@ -178,13 +179,14 @@ export class WebilotController implements vscode.Disposable {
         if (choice !== "Attach all") return;
       }
       let added = 0;
-      for (const file of paths) added += await this.select(engine, { path: file });
+      for (const file of routed) added += await this.select(engine, { path: file });
       await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
-      this.notice(
-        added
-          ? `Attached ${added} file(s)`
-          : "Everything in that selection was already attached",
-      );
+      if (routed.length)
+        this.notice(
+          added
+            ? `Attached ${added} file(s)`
+            : "Everything in that selection was already attached",
+        );
       await this.publish(engine);
     });
   }
@@ -381,6 +383,42 @@ export class WebilotController implements vscode.Disposable {
     return { root, relative };
   }
 
+  /**
+   * A SKILL.md picked as a file is usually meant as a skill, so the gesture asks. Attaching it
+   * as source stays possible on purpose: that is the one way to authorize patching the skill
+   * itself, and core must never convert silently. Returns the paths that proceed as source;
+   * Escape drops the skill files from the gesture entirely.
+   */
+  private async routeSkillFiles(engine: Engine, paths: string[]): Promise<string[]> {
+    const pattern = /^\.github\/skills\/([^/]+)\/SKILL\.md$/;
+    const names = paths.flatMap((path) => pattern.exec(path)?.[1] ?? []);
+    if (!names.length) return paths;
+    const others = paths.filter((path) => !pattern.test(path));
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: `Attach as skill${names.length > 1 ? "s" : ""} (Recommended)`,
+          description: "Instructions packed into every message; authorizes no patch",
+          route: "skill" as const,
+        },
+        {
+          label: "Attach as source",
+          description: "Lets the model read and patch the skill file itself",
+          route: "source" as const,
+        },
+      ],
+      { placeHolder: `${names.join(", ")} — a SKILL.md is usually attached as a skill` },
+    );
+    if (!picked) return others;
+    if (picked.route === "source") return paths;
+    for (const name of names)
+      await engine.addSkill(name).catch((cause: unknown) => {
+        if (!String(cause).includes("already selected")) throw cause;
+      });
+    this.notice(`Skill${names.length > 1 ? "s" : ""} ${names.join(", ")} attached`);
+    return others;
+  }
+
   /** Adds one selection, treating "already selected" as done. Returns how many were added. */
   private async select(engine: Engine, selection: SourceSelection): Promise<number> {
     try {
@@ -513,9 +551,10 @@ export class WebilotController implements vscode.Disposable {
           !wanted.has(normalizeRepositoryPath(selection.path))
         )
           await engine.removeSelection(selectionLabel(selection));
+      const fresh = picked.map((item) => item.label).filter((file) => !attached.has(file));
+      const routed = await this.routeSkillFiles(engine, fresh);
       let added = 0;
-      for (const file of picked.map((item) => item.label))
-        if (!attached.has(file)) added += await this.select(engine, { path: file });
+      for (const file of routed) added += await this.select(engine, { path: file });
       if (added) this.notice(`Attached ${added} file(s)`);
       await this.publish(engine);
     });

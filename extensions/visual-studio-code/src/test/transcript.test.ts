@@ -116,3 +116,33 @@ test("buildTranscript pairs operator and model views from persisted artifacts", 
   assert.equal(second?.operator?.destination, "claude");
   assert.equal(second?.model, undefined);
 });
+
+test("an applied patch retires its review buttons even while the review is held", async () => {
+  const artifacts = new Map([
+    ["0001/request.json", request("0001")],
+    ["0001/response.json", response("0001")],
+  ]);
+  const state = stateWith({
+    activeRequest: { turnId: "0001" },
+    patchReview: { paths: ["src/a.txt"], additions: 1, deletions: 1 },
+  });
+  const sources = {
+    events: [
+      { type: "request_built", turnId: "0001" },
+      { type: "response_accepted", turnId: "0001" },
+    ],
+    state,
+    read: (turnId: string, name: string) => {
+      const held = artifacts.get(`${turnId}/${name}`);
+      if (held === undefined) return Promise.reject(new Error("missing"));
+      return Promise.resolve(held);
+    },
+    templateIdOf: () => "implement",
+  };
+  const before = await buildTranscript(sources);
+  assert.equal(before[0]?.model?.actions[0]?.offerApply, true);
+  sources.events.push({ type: "patch_applied", turnId: "0001", code: 0 } as never);
+  const after = await buildTranscript(sources);
+  assert.equal(after[0]?.model?.actions[0]?.offerApply, false);
+  assert.equal(after[0]?.model?.applied, true);
+});
