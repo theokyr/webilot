@@ -49,6 +49,12 @@ export type Refusal =
   | "budget"
   | "duplicate"
   | "not_allowlisted";
+/** One locally derived fixed-string search coordinate: path, line, byte-capped excerpt. */
+export interface AskSearchHit {
+  path: string;
+  line: number;
+  excerpt: string;
+}
 export interface AskEntry {
   id: string;
   turnId: string;
@@ -59,11 +65,18 @@ export interface AskEntry {
   status: "pending" | "granted" | "refused" | "answered";
   refusal?: Refusal;
   /**
-   * The turn whose built request carried this entry's command output. The chat that received
-   * that turn already holds the bytes, so later requests do not repeat them. Absent in
-   * projections written before it existed, which re-carries the output once more, then retires.
+   * The turn whose built request carried this entry's evidence — captured command output, or
+   * the hit list of an operator-run search. The chat that received that turn already holds the
+   * bytes, so later requests do not repeat them. Absent in projections written before it
+   * existed, which re-carries the evidence once more, then retires.
    */
   carriedIn?: string;
+  /**
+   * The coordinates the operator's own local search produced for a search ask. Coordinates
+   * only, never content; an empty list records that the repository had no match. Absent until
+   * the operator runs the search, and in projections written before it existed.
+   */
+  hits?: AskSearchHit[];
 }
 export interface Compaction {
   throughTurnId: string;

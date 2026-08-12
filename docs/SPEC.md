@@ -215,6 +215,8 @@ A UI MAY offer granting every pending `file` ask in one operator gesture. Each g
 
 Every surface that renders a pending ask MUST offer at least one real action for it: a `file` ask grants or denies, a `search` ask searches locally or denies, and a `command` ask denies wherever execution or output attachment is unavailable. Rendering a pending ask with no affordance, or an affordance that does not function, is advertising the harness cannot honor. Running a search leaves the ask pending; granting it takes an explicit operator-picked coordinate, and each returned hit SHOULD be offered as one such coordinate.
 
+Running a search answers the ask's question even while the ask stays pending, so the hit list MUST persist on the ask entry and MUST be packed into the next built request as a `search:<askId>` evidence item — coordinates and byte-capped excerpts only, never file content, and an empty list packs as an explicit no-match answer. Like command output, a carried hit list MUST be retired once a built request has packed it, and a re-run search replaces the persisted hits and makes them eligible to travel again. The evidence item authorizes no path; reading a hit still takes an ordinary granted selection.
+
 Refusals MUST be carried forward for the life of the session as an evidence item so the model does not re-request them; grants MUST NOT be carried beyond the turn that supplied them.
 
 ### 6.5 Command Asks

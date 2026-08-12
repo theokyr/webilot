@@ -127,8 +127,8 @@ interface PackedRequest {
   warnings: string[];
   turnId: string;
   handoff?: HandoffItem;
-  /** Command evidence packed into this request, so a build can retire what it carried. */
-  commandCarries: { itemId: string; askId: string }[];
+  /** Ask evidence packed into this request — command output, search hits — so a build can retire what it carried. */
+  askCarries: { itemId: string; askId: string }[];
 }
 const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 // Requests are pasted into a token-metered chat, so their persisted and disclosed representation
@@ -435,6 +435,28 @@ export class Engine {
       estimatedTokens: estimateTokens(content),
     };
   }
+  /**
+   * The hit list an operator-run search produced, as coordinates the model can reason from and
+   * re-ask about. Content is never included: a hit is a path and a line, and reading the line
+   * takes a granted file ask like any other disclosure.
+   */
+  private searchItem(entry: AskEntry, index: number): ContextItem {
+    const hits = entry.hits ?? [];
+    const content = [
+      hits.length
+        ? `Results of ${entry.display}, run locally by the operator. Coordinates only — no content is attached; ask for a file range to read any of them.`
+        : `Results of ${entry.display}, run locally by the operator: no match in this repository.`,
+      ...hits.map((hit) => `- ${hit.path}:${hit.line}  ${hit.excerpt}`),
+    ].join("\n");
+    return {
+      id: `search-${index}`,
+      kind: "evidence",
+      label: `search:${entry.id}`,
+      content,
+      priority: 80,
+      estimatedTokens: estimateTokens(content),
+    };
+  }
   /** The one packing path. previewRequest and buildRequest differ only after this returns. */
   private async pack(): Promise<PackedRequest> {
     if (!this.state.task.trim()) throw new Error("Set a task before building a request");
@@ -482,15 +504,23 @@ export class Engine {
       items.push(refused);
       required.add(refused.id);
     }
-    // Command output packs until one built request has carried it. The chat that received that
+    // Ask evidence packs until one built request has carried it. The chat that received that
     // request already holds the bytes, so repeating them on every later turn buys nothing.
-    const commandCarries: { itemId: string; askId: string }[] = [];
-    for (const entry of this.state.askLedger)
+    const askCarries: { itemId: string; askId: string }[] = [];
+    for (const entry of this.state.askLedger) {
       if (entry.kind === "command" && entry.status === "answered" && !entry.carriedIn) {
         const item = await this.commandItem(entry, i++);
-        commandCarries.push({ itemId: item.id, askId: entry.id });
+        askCarries.push({ itemId: item.id, askId: entry.id });
         items.push(item);
       }
+      // An operator-run search answers the ask with coordinates; the model has not seen them
+      // until a built request carries them, whatever the operator then grants or denies.
+      if (entry.kind === "search" && entry.hits !== undefined && !entry.carriedIn) {
+        const item = this.searchItem(entry, i++);
+        askCarries.push({ itemId: item.id, askId: entry.id });
+        items.push(item);
+      }
+    }
     let handoff: HandoffItem | undefined;
     const armed = this.state.handoff?.armed === true;
     if (armed || compact) {
@@ -550,7 +580,7 @@ export class Engine {
       warnings: packed.omitted.map((x) => `Omitted whole context item: ${x.label}`),
       turnId: turnLabel(this.state.nextTurn),
       ...(handoff ? { handoff } : {}),
-      commandCarries,
+      askCarries,
     };
   }
   private digestless(packed: PackedRequest): Omit<RequestEnvelope, "requestDigest"> {
@@ -639,7 +669,7 @@ export class Engine {
     };
     // Retire only what this request actually packed; an omitted output stays eligible.
     const included = new Set(packed.included.map((x) => x.id));
-    for (const carry of packed.commandCarries)
+    for (const carry of packed.askCarries)
       if (included.has(carry.itemId)) {
         const entry = this.state.askLedger.find((e) => e.id === carry.askId);
         if (entry) entry.carriedIn = turnId;
@@ -1034,9 +1064,21 @@ export class Engine {
     });
   }
   async searchAsk(id: string): Promise<SearchHit[]> {
-    const found = await this.resolutionFor(this.ask(id));
+    const entry = this.ask(id);
+    const found = await this.resolutionFor(entry);
     if (!found?.query) throw new Error(`Ask carries no search query: ${id}`);
-    return this.repository.searchFixed(this.root, found.query.query, found.query.scope);
+    const hits = await this.repository.searchFixed(this.root, found.query.query, found.query.scope);
+    // The hit list is what answers the ask, so it persists and travels with the next built
+    // request as evidence. A re-run replaces it and makes it eligible to travel again.
+    entry.hits = hits.map((hit) => ({ path: hit.path, line: hit.line, excerpt: hit.excerpt }));
+    delete entry.carriedIn;
+    await this.store.commit(this.state, {
+      type: "ask_searched",
+      id,
+      display: entry.display,
+      hitCount: hits.length,
+    });
+    return hits;
   }
   private commandAsk(id: string): AskEntry {
     const entry = this.ask(id);

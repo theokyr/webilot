@@ -102,6 +102,54 @@ test("an ask for what the turn's own request already carried refuses as duplicat
   assert.equal(narrower!.status, "pending");
 });
 
+test("an operator-run search persists its hits and packs them into the next request once", async () => {
+  const { engine, store } = await fixture({ "a.txt": "alpha\nneedle here\nomega\n" });
+  await engine.setTask("t");
+  await engine.addSelection({ path: "a.txt" });
+  const first = await engine.buildRequest();
+  const [actions, overrides] = needsContext([
+    { ask: "search", query: "needle", reason: "find the needle" },
+  ]);
+  await engine.receive(frame(reply(first.request, actions, overrides)));
+  await engine.searchAsk("0001.0.0");
+  // The hit list is the answer: it persists on the entry and survives a reload.
+  const persisted = (await store.load(engine.state.sessionId)).askLedger[0]!;
+  assert.deepEqual(persisted.hits, [{ path: "a.txt", line: 2, excerpt: "needle here" }]);
+  // It travels with the next built request as evidence, coordinates only.
+  const second = await engine.buildRequest();
+  const carried = second.request.context.find((item) => item.label === "search:0001.0.0");
+  assert.ok(carried, "the hit list must be packed as a search evidence item");
+  assert.equal(carried.kind, "evidence");
+  assert.match(carried.content, /a\.txt:2 {2}needle here/);
+  // Evidence authorizes nothing; only granted selections do.
+  assert.deepEqual(second.request.constraints.allowedPaths, []);
+  assert.equal(engine.state.askLedger[0]!.carriedIn, second.turnId);
+  // Carried once: the chat already holds the bytes, so the next build repeats nothing.
+  await engine.setTask("t2");
+  const third = await engine.buildRequest();
+  assert.equal(
+    third.request.context.find((item) => item.label === "search:0001.0.0"),
+    undefined,
+  );
+});
+
+test("a no-match search still packs an explicit no-match answer", async () => {
+  const { engine } = await fixture({ "a.txt": "alpha\n" });
+  await engine.setTask("t");
+  await engine.addSelection({ path: "a.txt" });
+  const first = await engine.buildRequest();
+  const [actions, overrides] = needsContext([
+    { ask: "search", query: "missing-needle", reason: "find it" },
+  ]);
+  await engine.receive(frame(reply(first.request, actions, overrides)));
+  const hits = await engine.searchAsk("0001.0.0");
+  assert.deepEqual(hits, []);
+  const second = await engine.buildRequest();
+  const carried = second.request.context.find((item) => item.label === "search:0001.0.0");
+  assert.ok(carried);
+  assert.match(carried.content, /no match in this repository/);
+});
+
 test("a search ask searches locally and its hit grants as a narrowed selection", async () => {
   const { engine } = await fixture({ "a.txt": "alpha\nneedle here\nomega\n" });
   await engine.setTask("t");
