@@ -7,6 +7,8 @@ export const templates: Record<TemplateId, string> = {
     "Implement the smallest complete behavior that satisfies the task. Return complete patches only and request context when evidence is insufficient.",
   investigate:
     "Investigate from the supplied evidence. Prefer findings and exact context requests; do not speculate or patch without sufficient evidence.",
+  explain:
+    "Explain the supplied sources: what they do, how they fit together, and why they are shaped this way. Answer in prose in the message field, cite exact files and lines from the supplied context, request context when evidence is insufficient, and emit no patch.",
   "repair-patch":
     "Repair the described defect with a minimal complete patch. Preserve unrelated behavior and propose inert validation commands.",
   review:

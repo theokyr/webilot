@@ -269,7 +269,7 @@ The most recent refusal MUST also be available to the next request the session b
 
 ## 7. Templates And Tasks
 
-The reference workflow exposes `implement`, `investigate`, `repair-patch`, `review`, and `compact` templates. A template supplies stable behavioral instructions while the task and acceptance criteria describe the current goal. The `compact` template is the dedicated compaction template of §6.6: it packs turn history instead of source selections, so its `allowedPaths` is empty and it authorizes nothing.
+The reference workflow exposes `implement`, `investigate`, `explain`, `repair-patch`, `review`, and `compact` templates. A template supplies stable behavioral instructions while the task and acceptance criteria describe the current goal. The `compact` template is the dedicated compaction template of §6.6: it packs turn history instead of source selections, so its `allowedPaths` is empty and it authorizes nothing.
 
 Changing task, criteria, system prompt, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn and consumes the staged source selections per §5.1. Re-copying an already-built request MUST NOT allocate a turn and MUST NOT consume anything.
 

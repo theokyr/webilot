@@ -20,7 +20,7 @@ export const setCriteria = strict({ ...rev, criteria: z.array(z.string().max(200
 export const setSystemPrompt = strict({ ...rev, systemPrompt: z.string().max(2000) });
 export const setTemplate = strict({
   ...rev,
-  template: z.enum(["implement", "investigate", "repair-patch", "review", "compact"]),
+  template: z.enum(["implement", "investigate", "explain", "repair-patch", "review", "compact"]),
 });
 export const addContext = strict({ ...rev, spec });
 export const addStructuredContext = z.discriminatedUnion("mode", [

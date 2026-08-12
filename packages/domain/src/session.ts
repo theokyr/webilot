@@ -1,7 +1,13 @@
 import type { RequestEnvelope, ResponseEnvelope } from "./protocol.js";
 import type { StoredRejection } from "./rejection.js";
 
-export type TemplateId = "implement" | "investigate" | "repair-patch" | "review" | "compact";
+export type TemplateId =
+  | "implement"
+  | "investigate"
+  | "explain"
+  | "repair-patch"
+  | "review"
+  | "compact";
 export interface SourceSelection {
   path: string;
   start?: number;

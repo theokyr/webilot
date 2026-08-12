@@ -18,7 +18,7 @@ export const HELP = `
 /criteria <a | b>            set acceptance criteria
 /system [text|off|reset]     show, edit, disable, or reset the thin system prompt
 /edit                        edit task in $VISUAL or $EDITOR
-/template <id>               implement | investigate | repair-patch | review | compact
+/template <id>               implement | investigate | explain | repair-patch | review | compact
 /add <path>[:start-end]      add source context
 /remove <index-or-path>      remove source context
 /clear                       clear source context
