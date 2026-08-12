@@ -58,6 +58,8 @@ textarea:focus{outline:1px solid var(--accent)}
 
 /* ── pills, badges, chips ── */
 .pill{font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.pillbtn{max-width:40%}
+.pillbtn:hover{color:var(--fg);border-color:var(--accent)}
 .pill-ok{color:var(--ok);border-color:var(--ok)}
 .pill-warn{color:var(--warn);border-color:var(--warn)}
 .pill-danger{color:var(--danger);border-color:var(--danger)}
@@ -91,6 +93,35 @@ textarea:focus{outline:1px solid var(--accent)}
 .btn-primary:hover{background:var(--vscode-button-hoverBackground,var(--vscode-button-background))}
 .btn-ghost{background:transparent;color:var(--muted)}
 .btn-ghost:hover{color:var(--fg);background:var(--vscode-toolbar-hoverBackground,rgba(128,128,128,.15))}
+.btn-sm{font-size:11px;padding:1px 8px}
+
+/* ── markdown prose (model-authored, DOM-built, never innerHTML) ── */
+.md{font-family:var(--vscode-font-family)}
+.md .md-p{margin:0 0 6px}
+.md .md-p:last-child{margin-bottom:0}
+.md code{font-family:var(--vscode-editor-font-family);font-size:11px;background:var(--vscode-textCodeBlock-background,rgba(128,128,128,.15));border-radius:3px;padding:0 3px}
+.md .md-pre{margin:4px 0;padding:6px 8px;overflow-x:auto;background:var(--vscode-textCodeBlock-background,rgba(128,128,128,.12));border:1px solid var(--border);border-radius:5px}
+.md .md-pre code{background:none;padding:0;white-space:pre;font-size:11px}
+.md .md-h{font-weight:700;margin:6px 0 3px}
+.md .md-h1,.md .md-h2{font-size:13px}
+.md .md-h3,.md .md-h4,.md .md-h5,.md .md-h6{font-size:12px}
+.md .md-list{margin:2px 0 6px;padding-left:18px}
+.md .md-list li{margin:1px 0}
+.md .md-quote{margin:4px 0;padding:2px 8px;border-left:3px solid var(--border);color:var(--muted)}
+.md hr{border:0;border-top:1px solid var(--border);margin:6px 0}
+.md .md-link{text-decoration:underline}
+.md .md-url{color:var(--muted);overflow-wrap:anywhere}
+
+/* ── pending-ask popover above the composer ── */
+.askbar-wrap{border-top:1px solid var(--border)}
+.askbar{border:1px solid var(--accent);border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:5px;background:var(--card)}
+.askbar-head{display:flex;align-items:center;gap:6px}
+.askbar-head .spacer{flex:1}
+.askbar-title{font-size:11px;font-weight:700}
+.askbar-list{display:flex;flex-direction:column;gap:3px;max-height:180px;overflow-y:auto}
+.askbar-item{display:flex;align-items:center;gap:6px}
+.askbar-display{flex:1;font-family:var(--vscode-editor-font-family);font-size:11px}
+.askbar-hits{display:flex;flex-direction:column;gap:2px;margin:0 0 3px 14px}
 
 /* ── diff ── */
 .diff{max-height:240px;overflow:auto;border-top:1px solid var(--border);font-family:var(--vscode-editor-font-family);font-size:11px;line-height:1.5;white-space:pre;padding:4px 0}

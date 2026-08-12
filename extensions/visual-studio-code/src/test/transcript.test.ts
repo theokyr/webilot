@@ -147,7 +147,8 @@ test("every pending ask keeps a real affordance, and grant-all counts only file 
   const ledger = [
     { id: "0001.0.0", turnId: "0001", kind: "file", display: "b.txt", reason: "need b", status: "pending" },
     { id: "0001.0.1", turnId: "0001", kind: "file", display: "c.txt", reason: "need c", status: "granted" },
-    { id: "0001.0.2", turnId: "0001", kind: "search", display: 'search "needle"', reason: "find it", status: "pending" },
+    // Hits live on the entry itself: the engine persists what the operator's search returned.
+    { id: "0001.0.2", turnId: "0001", kind: "search", display: 'search "needle"', reason: "find it", status: "pending", hits: [{ path: "a.txt", line: 2, excerpt: "needle here" }] },
     { id: "0001.1.0", turnId: "0001", kind: "command", display: '["git","status"]', reason: "inspect", status: "pending" },
   ];
   const sources: TranscriptSources = {
@@ -162,8 +163,6 @@ test("every pending ask keeps a real affordance, and grant-all counts only file 
       return Promise.resolve(held);
     },
     templateIdOf: () => "implement",
-    hitsFor: (askId) =>
-      askId === "0001.0.2" ? [{ path: "a.txt", line: 2, excerpt: "needle here" }] : undefined,
   };
   const views = await buildTranscript(sources);
   const [contextCard, commandCard] = views[0]!.model!.actions;

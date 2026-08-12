@@ -26,7 +26,7 @@ Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as ins
 
 ## Context asks
 
-When a reply asks for more context, every pending ask carries a working affordance in its card. A file ask offers **Grant** — and **Accept all N files** grants every pending file ask in one click when there are several. A search ask offers **Search repository**, which runs the fixed-string `git grep` locally and lists its hits; clicking a hit grants that exact `path:line` coordinate, and the model can ask wider from there. Every pending ask, command asks included, offers **Deny…** with a typed reason that is carried forward so the chat stops re-asking. Granted files travel with the next message you send.
+When a reply asks for more context, every pending ask carries a working affordance in its card — and, so nothing needs a transcript scroll, a popover above the composer lists every pending ask with the same buttons and one **Grant all N files** action. A file ask offers **Grant** — grant-all grants every pending file ask in one click when there are several. A search ask offers **Search repository**, which runs the fixed-string `git grep` locally and lists its hits both on the card and in the popover; the hit list persists on the session and travels with the next message as a coordinates-only evidence item (an empty result travels as an explicit no-match answer), and clicking a hit additionally grants that exact `path:line` coordinate as source. Every pending ask, command asks included, offers **Deny…** with a typed reason that is carried forward so the chat stops re-asking. Granted files travel with the next message you send.
 
 ## Patches
 
@@ -38,9 +38,15 @@ The view starts in the Activity Bar. To sit it opposite the explorer like Copilo
 
 **Webilot: Open Chat as Editor Tab** renders the same chat as a normal editor tab, dockable into any split; the sidebar and any number of tabs stay in sync, since every rendering is a projection of the same engine.
 
-## Sessions
+## Repositories and sessions
 
-The header names the current session; click it (or run **Webilot: Switch Session…**) to switch between this repository's sessions or start a new one. Sessions live under `~/.webilot`, nothing is deleted by switching, and a session held open by another process refuses the switch rather than stealing its lock.
+The chat is **anchored to one repository**, and the anchor never moves by itself: focusing a file from another repository, or a multi-root workspace holding several repositories, never retargets the chat. The header's repository pill shows the anchor and its branch; click it (or run **Webilot: Switch Repository…**) to move the anchor explicitly. Attach gestures always target the anchored repository — a file from a different repository is refused with both names shown, never silently attached to a session elsewhere.
+
+The header also names the current session; click it (or run **Webilot: Switch Session…**) to switch between the anchored repository's sessions or start a new one. Sessions belong to their repository, live under `~/.webilot`, nothing is deleted by switching, and a session held open by another process refuses the switch rather than stealing its lock.
+
+## Rendering
+
+Model prose — summaries, messages, notes, ask reasons, continuations — is pretty-printed through a small markdown renderer that builds DOM nodes directly and never assigns `innerHTML`: raw HTML in a reply stays visible as literal text, links render as label plus visible URL rather than live anchors, and literal artifacts such as argument vectors stay byte-exact plain text.
 
 ## Prerequisites
 

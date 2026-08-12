@@ -11,6 +11,7 @@
     "src/protocol.ts",
     "src/transcript.ts",
     "src/patch-preview.ts",
+    "src/webview/markdown.ts",
     "src/test/**/*.ts"
   ]
 }

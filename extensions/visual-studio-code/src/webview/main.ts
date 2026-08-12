@@ -7,6 +7,7 @@
  */
 import type {
   ActionCardView,
+  ActionRowView,
   ChatState,
   HostMessage,
   ModelTurnView,
@@ -14,6 +15,7 @@ import type {
   TurnView,
   WebviewCommand,
 } from "../protocol.js";
+import { renderMarkdown } from "./markdown.js";
 
 declare function acquireVsCodeApi(): {
   postMessage(message: WebviewCommand): void;
@@ -83,6 +85,20 @@ const tokens = (count: number): string =>
       ? `${(count / 1000).toFixed(1)}k`
       : String(count);
 
+/**
+ * Model prose, pretty-printed. The renderer builds DOM nodes and never assigns innerHTML, so
+ * this is still the text-only trust rule — markdown just picks the elements around the text.
+ */
+function prose(cls: string, text: string): HTMLElement {
+  const node = el("div", { class: `${cls} md` });
+  node.append(renderMarkdown(text));
+  return node;
+}
+
+/** A row from an action card: prose rows render as markdown, literal rows stay byte-exact. */
+const rowText = (row: ActionRowView): HTMLElement =>
+  row.markdown ? prose("rowtext", row.text) : el("div", { class: "rowtext" }, row.text);
+
 /* ── state ───────────────────────────────────────────────────────────────────────────────── */
 
 let state: ChatState | null = null;
@@ -101,9 +117,10 @@ const headHost = el("div", { class: "head" });
 const flagsHost = el("div");
 const transcriptHost = el("div", { class: "transcript" });
 const feedbackHost = el("div");
+const askbarHost = el("div");
 const composerHost = el("div", { class: "composer" });
 document.body.replaceChildren();
-document.body.append(headHost, flagsHost, transcriptHost, feedbackHost, composerHost);
+document.body.append(headHost, flagsHost, transcriptHost, feedbackHost, askbarHost, composerHost);
 app.remove();
 
 const messageBox = el("textarea", {
@@ -203,12 +220,14 @@ function renderHead(): void {
     el("span", { class: "spacer" }),
     state?.repo
       ? el(
-          "span",
+          "button",
           {
-            class: "pill",
-            title: state.repo.dirty ? "The worktree has uncommitted changes" : "Clean worktree",
+            class: "pill pillbtn trunc",
+            type: "button",
+            title: `Anchored to ${state.repo.root}${state.repo.dirty ? " (uncommitted changes)" : ""} — click to switch repository`,
+            onClick: () => post({ type: "pickRepository" }),
           },
-          `${state.repo.branch}${state.repo.dirty ? " ·*" : ""}`,
+          `${state.repo.name} · ${state.repo.branch}${state.repo.dirty ? " ·*" : ""}`,
         )
       : null,
     el(
@@ -340,7 +359,7 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
               "div",
               { class: row.untrusted ? "row row-untrusted" : "row" },
               el("div", { class: "rowlabel" }, row.label),
-              el("div", { class: "rowtext" }, row.text),
+              rowText(row),
             ),
           ),
           card.grantAll
@@ -376,7 +395,7 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
                 "div",
                 { class: "row row-untrusted" },
                 el("div", { class: "rowlabel" }, "reason · from web chat"),
-                el("div", { class: "rowtext" }, ask.reason),
+                prose("rowtext", ask.reason),
               ),
               ask.canGrant || ask.canSearch || ask.canDeny
                 ? el(
@@ -509,14 +528,14 @@ function modelBubble(turn: ModelTurnView): HTMLElement {
         "div",
         { class: "row row-untrusted" },
         el("div", { class: "rowlabel" }, "summary · from web chat"),
-        el("div", { class: "rowtext" }, turn.summary),
+        prose("rowtext", turn.summary),
       ),
       turn.message
         ? el(
             "div",
             { class: "row row-untrusted" },
             el("div", { class: "rowlabel" }, "message · from web chat"),
-            el("div", { class: "rowtext" }, turn.message),
+            prose("rowtext", turn.message),
           )
         : null,
       turn.actions.map((card) => actionCard(card, turn.turnId)),
@@ -537,7 +556,7 @@ function modelBubble(turn: ModelTurnView): HTMLElement {
                 "div",
                 { class: "row row-untrusted" },
                 el("div", { class: "rowlabel" }, "continuation · from web chat"),
-                el("div", { class: "rowtext" }, turn.continuation),
+                prose("rowtext", turn.continuation),
               ),
             ),
           )
@@ -680,6 +699,117 @@ function showNotice(text: string, tone: "ok" | "warn" | "danger"): void {
     notice = null;
     renderFeedback();
   }, 6000);
+}
+
+/* ── pending-ask popover: grant context right where the next message is written ──────────── */
+
+function renderAskbar(): void {
+  const asks = state?.session ? state.pendingAsks : [];
+  if (!asks.length) {
+    fill(askbarHost);
+    askbarHost.className = "";
+    return;
+  }
+  const grantable = asks.filter((ask) => ask.canGrant).length;
+  fill(
+    askbarHost,
+    el(
+      "div",
+      { class: "askbar" },
+      el(
+        "div",
+        { class: "askbar-head" },
+        el("span", { class: "askbar-title" }, `The model asked for ${asks.length} thing${asks.length > 1 ? "s" : ""}`),
+        el("span", { class: "spacer" }),
+        grantable >= 2
+          ? el(
+              "button",
+              {
+                class: "btn btn-primary",
+                type: "button",
+                title:
+                  "Grant every pending file ask exactly as locally resolved. Attached context authorizes patches to it.",
+                onClick: () => post({ type: "grantAllAsks" }),
+              },
+              `Grant all ${grantable} files`,
+            )
+          : null,
+      ),
+      el(
+        "div",
+        { class: "askbar-list" },
+        asks.map((ask) => [
+          el(
+            "div",
+            { class: "askbar-item", title: `Asked because (from web chat): ${ask.reason}` },
+            el("span", { class: "pill" }, ask.kind),
+            el("span", { class: "askbar-display trunc" }, ask.display),
+            ask.canGrant
+              ? el(
+                  "button",
+                  {
+                    class: "btn btn-primary btn-sm",
+                    type: "button",
+                    title: "Attach this file to context. Attached context authorizes patches to it.",
+                    onClick: () => post({ type: "grantAsk", id: ask.id }),
+                  },
+                  "Grant",
+                )
+              : null,
+            ask.canSearch
+              ? el(
+                  "button",
+                  {
+                    class: "btn btn-primary btn-sm",
+                    type: "button",
+                    title:
+                      "Runs a fixed-string git grep locally. Hits travel with the next message as coordinates.",
+                    onClick: () => post({ type: "searchAsk", id: ask.id }),
+                  },
+                  "Search",
+                )
+              : null,
+            el(
+              "button",
+              {
+                class: "btn btn-sm",
+                type: "button",
+                title: "Refuse with a typed reason the model will see",
+                onClick: () => post({ type: "denyAsk", id: ask.id }),
+              },
+              "Deny…",
+            ),
+          ),
+          ask.hits?.length
+            ? el(
+                "div",
+                { class: "askbar-hits" },
+                ask.hits.map((hit) =>
+                  el(
+                    "button",
+                    {
+                      class: "hit",
+                      type: "button",
+                      title: `Attach ${hit.path}:${hit.line} as the granted coordinate`,
+                      onClick: () =>
+                        post({ type: "grantAskHit", id: ask.id, path: hit.path, line: hit.line }),
+                    },
+                    el("span", { class: "hit-at" }, `${hit.path}:${hit.line}`),
+                    el("span", { class: "hit-excerpt" }, hit.excerpt),
+                  ),
+                ),
+              )
+            : null,
+        ]),
+      ),
+      el(
+        "span",
+        { class: "hint" },
+        "Granted context travels with the next message you send. Details live on the ask cards above.",
+      ),
+    ),
+  );
+  askbarHost.className = "composer askbar-wrap";
 }
 
 /* ── attach menu ─────────────────────────────────────────────────────────────────────────── */
@@ -1009,6 +1139,7 @@ function render(): void {
   renderHead();
   renderTranscript();
   renderFeedback();
+  renderAskbar();
   renderComposer();
 }
 

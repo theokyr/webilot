@@ -104,13 +104,26 @@ export function turnIds(events: EventLike[]): string[] {
   return [...ids].sort((a, b) => Number(a) - Number(b));
 }
 
-/** Model prose, labelled where it is constructed. */
+/** Model prose, labelled where it is constructed. Prose renders as markdown; artifacts do not. */
 const chat = (label: string, text: string): ActionRowView => ({
   label: `${label} · from web chat`,
   text,
   untrusted: true,
+  markdown: true,
 });
-const local = (label: string, text: string): ActionRowView => ({ label, text, untrusted: false });
+/** A model-authored literal artifact — an argument vector, a shell string — kept byte-exact. */
+const chatLiteral = (label: string, text: string): ActionRowView => ({
+  label: `${label} · from web chat`,
+  text,
+  untrusted: true,
+  markdown: false,
+});
+const local = (label: string, text: string): ActionRowView => ({
+  label,
+  text,
+  untrusted: false,
+  markdown: false,
+});
 
 export function diffLines(unifiedDiff: string): DiffLineView[] {
   const lines = unifiedDiff.split("\n");
@@ -152,18 +165,14 @@ const card = (title: string, badges: string[], rows: ActionRowView[]): ActionCar
   grantAll: 0,
 });
 
-function askView(
-  id: string,
-  ledger: AskEntry[],
-  reason: string,
-  fallback: string,
-  hitsFor?: (askId: string) => SearchHitView[] | undefined,
-): AskView {
+function askView(id: string, ledger: AskEntry[], reason: string, fallback: string): AskView {
   // `<turnId>.<actionIndex>.<askIndex>` is the harness's own identifier. A miss shows no local
   // resolution rather than re-parsing the model's own string into a path.
   const entry = ledger.find((e) => e.id === id);
   const pending = entry?.status === "pending";
-  const hits = pending && entry.kind === "search" ? hitsFor?.(id) : undefined;
+  // The engine persists the operator's own search hits on the entry, so they survive reloads.
+  const hits: SearchHitView[] | undefined =
+    pending && entry.kind === "search" ? entry.hits : undefined;
   return {
     id,
     kind: entry?.kind ?? fallback,
@@ -185,7 +194,6 @@ export function actionCards(
   state: SessionState,
   activeReviewedTurn: string | undefined,
   applied: boolean,
-  hitsFor?: (askId: string) => SearchHitView[] | undefined,
 ): ActionCardView[] {
   const turnId = response.turnId;
   return response.actions.map((action, index) => {
@@ -222,7 +230,6 @@ export function actionCards(
             state.askLedger,
             ask.reason,
             "ask" in ask ? ask.ask : "file",
-            hitsFor,
           ),
         );
         return {
@@ -243,7 +250,7 @@ export function actionCards(
               chat("purpose", action.purpose),
               // One argument per row: a re-joined shell string is the artifact that lies
               // about what runs.
-              chat("argv", action.argv.map((value, i) => `${i}  ${value}`).join("\n")),
+              chatLiteral("argv", action.argv.map((value, i) => `${i}  ${value}`).join("\n")),
               local(
                 "note",
                 "Webilot does not sandbox. Nothing runs from this sidebar; approve an exact argument vector, or attach output, in the terminal or the web console.",
@@ -251,7 +258,7 @@ export function actionCards(
             ],
           ),
           danger: true,
-          asks: [askView(`${turnId}.${index}.0`, state.askLedger, action.purpose, "command", hitsFor)],
+          asks: [askView(`${turnId}.${index}.0`, state.askLedger, action.purpose, "command")],
         };
       case "compaction":
         return card(
@@ -272,7 +279,7 @@ export function actionCards(
           "suggested command",
           ["inert · never executed"],
           [
-            chat("command", action.command),
+            chatLiteral("command", action.command),
             chat("purpose", action.purpose),
             local("note", "Webilot never executes a suggested command, in any configuration."),
           ],
@@ -291,8 +298,6 @@ export interface TranscriptSources {
   read: (turnId: string, name: string) => Promise<string>;
   /** Maps a template's exact body back to its identifier by byte-equal join, never by pattern. */
   templateIdOf: (text: string) => string | undefined;
-  /** Hits the operator's own local search produced for a pending search ask, if any. */
-  hitsFor?: (askId: string) => SearchHitView[] | undefined;
 }
 
 export async function buildTranscript(sources: TranscriptSources): Promise<TurnView[]> {
@@ -339,7 +344,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
         stale: at.stale,
         applied: at.applied,
         ...(at.answeredAt ? { answeredAt: at.answeredAt } : {}),
-        actions: actionCards(response, sources.state, reviewed, at.applied, sources.hitsFor),
+        actions: actionCards(response, sources.state, reviewed, at.applied),
         ...(response.continuation === null ? {} : { continuation: response.continuation }),
       };
       view.model = model;

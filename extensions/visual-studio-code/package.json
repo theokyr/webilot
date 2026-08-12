@@ -72,6 +72,11 @@
         "command": "webilot.pickSession",
         "title": "Switch Session…",
         "category": "Webilot"
+      },
+      {
+        "command": "webilot.pickRepository",
+        "title": "Switch Repository…",
+        "category": "Webilot"
       }
     ],
     "viewsContainers": {
@@ -136,8 +141,13 @@
           "when": "view == webilot.sidebar"
         },
         {
-          "command": "webilot.pickSession",
+          "command": "webilot.pickRepository",
           "group": "webilot@1",
+          "when": "view == webilot.sidebar"
+        },
+        {
+          "command": "webilot.pickSession",
+          "group": "webilot@2",
           "when": "view == webilot.sidebar"
         }
       ],

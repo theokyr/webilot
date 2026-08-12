@@ -24,6 +24,11 @@ export interface ActionRowView {
   label: string;
   text: string;
   untrusted: boolean;
+  /**
+   * Prose rows render through the webview's DOM-building markdown renderer; rows carrying
+   * literal artifacts (argument vectors, shell strings) stay byte-exact plain text.
+   */
+  markdown: boolean;
 }
 
 /** A locally derived `git grep` coordinate for a search ask the operator ran. */
@@ -124,6 +129,19 @@ export interface TemplateView {
   selected: boolean;
 }
 
+/** A still-pending ask, surfaced next to the composer so granting needs no transcript scroll. */
+export interface PendingAskView {
+  id: string;
+  kind: string;
+  display: string;
+  /** Model prose; rendered as untrusted text. */
+  reason: string;
+  canGrant: boolean;
+  canSearch: boolean;
+  /** Persisted hits of an already-run search ask; each grants as one coordinate. */
+  hits?: SearchHitView[];
+}
+
 export interface ChatState {
   type: "state";
   version: number;
@@ -132,7 +150,9 @@ export interface ChatState {
   /** Why the sidebar is disconnected, when it is. */
   reason?: string;
   session: { label: string; epoch: number; epochStart: string } | null;
-  repo: { name: string; branch: string; dirty: boolean } | null;
+  repo: { name: string; branch: string; dirty: boolean; root: string } | null;
+  /** Every pending ask across the session, newest turn first. */
+  pendingAsks: PendingAskView[];
   task: string;
   chips: ChipView[];
   criteria: string[];
@@ -181,6 +201,7 @@ export type WebviewCommand =
   | { type: "dismissRejection" }
   | { type: "newChat" }
   | { type: "pickSession" }
+  | { type: "pickRepository" }
   | { type: "armHandoff"; on: boolean };
 
 const COMMANDS = new Set<WebviewCommand["type"]>([
@@ -209,6 +230,7 @@ const COMMANDS = new Set<WebviewCommand["type"]>([
   "dismissRejection",
   "newChat",
   "pickSession",
+  "pickRepository",
   "armHandoff",
 ]);
 

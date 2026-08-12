@@ -36,18 +36,18 @@ const REFUSALS: { value: Refusal; detail: string }[] = [
   { value: "duplicate", detail: "It is already in context" },
 ];
 
-async function selectWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined> {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders?.length) return undefined;
-  const activeUri = vscode.window.activeTextEditor?.document.uri;
-  const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
-  if (activeFolder) return activeFolder;
-  if (folders.length === 1) return folders[0];
-  const picked = await vscode.window.showQuickPick(
-    folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath, folder })),
-    { placeHolder: "Select the workspace to use with Webilot" },
-  );
-  return picked?.folder;
+/**
+ * Every distinct Git repository the current workspace folders resolve to. Multi-root
+ * workspaces can hold several; the chat anchors to exactly one of them at a time.
+ */
+async function workspaceRepositories(): Promise<{ name: string; root: string }[]> {
+  const found = new Map<string, string>();
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    if (folder.uri.scheme !== "file") continue;
+    const root = await findGitRoot(folder.uri.fsPath);
+    if (root && !found.has(root)) found.set(root, folder.name);
+  }
+  return [...found.entries()].map(([root, name]) => ({ name, root }));
 }
 
 export class WebilotController implements vscode.Disposable {
@@ -56,8 +56,6 @@ export class WebilotController implements vscode.Disposable {
   private readonly artifacts = new Map<string, string>();
   /** Content behind webilot-preview: diff tabs read from here and can never be saved. */
   private readonly previews = new Map<string, string>();
-  /** Hits from operator-run search asks, keyed `<sessionId>:<askId>`; dropped once the ask resolves. */
-  private readonly searchHits = new Map<string, { path: string; line: number; excerpt: string }[]>();
   private readonly providerRegistration: vscode.Disposable;
   /** Every live rendering of the chat: the sidebar view and any editor-tab panels. */
   private readonly sinks = new Set<vscode.Webview>();
@@ -65,8 +63,14 @@ export class WebilotController implements vscode.Disposable {
   private busy = false;
   private publishVersion = 0;
   private disconnectReason = "Open a Git repository to begin.";
-  /** The last repository an engine was opened for; keeps the chat alive while a non-file tab (a diff preview, an output view) has focus. */
-  private lastRoot: string | undefined;
+  /**
+   * The repository this chat is anchored to. Set once when the first engine opens and changed
+   * only by the explicit Switch Repository gesture — never by editor focus, never by where an
+   * attached file happens to live. The repository is the session anchor: a session belongs to
+   * exactly one repository, and silently retargeting it would attach context to, and authorize
+   * patches against, a repository the operator never chose.
+   */
+  private pinnedRoot: string | undefined;
 
   constructor(private readonly extensionUri: vscode.Uri) {
     this.providerRegistration = vscode.workspace.registerTextDocumentContentProvider(
@@ -148,9 +152,10 @@ export class WebilotController implements vscode.Disposable {
     }
     const located = await this.locate(editor.document.uri);
     if (!located) return;
+    const engine = await this.engineForAttach(located.root);
+    if (!engine) return;
     const { start, end } = selectionRange(editor.selection);
     await this.run(async () => {
-      const engine = await this.engine(located.root);
       await this.select(engine, { path: located.relative, start, end });
       await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
       this.notice(`Attached ${located.relative}:${start}${end === start ? "" : `-${end}`}`);
@@ -171,11 +176,12 @@ export class WebilotController implements vscode.Disposable {
     }
     const first = await this.locate(targets[0]!);
     if (!first) return;
+    const engine = await this.engineForAttach(first.root);
+    if (!engine) return;
     await this.run(async () => {
-      const engine = await this.engine(first.root);
       const paths: string[] = [];
       for (const target of targets) {
-        const located = await this.locate(target, first.root);
+        const located = await this.locate(target, engine.root);
         if (!located) continue;
         const kind = await vscode.workspace.fs.stat(target);
         if (kind.type & vscode.FileType.Directory) {
@@ -217,9 +223,10 @@ export class WebilotController implements vscode.Disposable {
     }
     const located = await this.locate(uri);
     if (!located) return;
+    const engine = await this.engineForAttach(located.root);
+    if (!engine) return;
     const name = path.basename(path.dirname(uri.fsPath));
     await this.run(async () => {
-      const engine = await this.engine(located.root);
       const canonical = await engine.addSkill(name).catch((cause: unknown) => {
         if (String(cause).includes("already selected")) return name;
         throw cause;
@@ -370,7 +377,7 @@ export class WebilotController implements vscode.Disposable {
   /* ── engines ───────────────────────────────────────────────────────────────────────────── */
 
   private engine(root: string): Promise<Engine> {
-    this.lastRoot = root;
+    this.pinnedRoot = root;
     const existing = this.engines.get(root);
     if (existing) return existing;
     const created = createWebilot(root);
@@ -379,38 +386,91 @@ export class WebilotController implements vscode.Disposable {
     return created;
   }
 
+  /**
+   * The engine of the pinned repository. Once pinned, nothing rederives the repository from
+   * editor focus: the anchor moves only through pickRepository. The first call pins whatever
+   * the workspace resolves to, asking when a multi-root workspace holds several repositories.
+   */
   private async activeEngine(): Promise<Engine | undefined> {
-    const folder = await selectWorkspaceFolder();
-    if (!folder) {
-      this.disconnectReason = "Open a folder or workspace before starting Webilot.";
+    if (this.pinnedRoot) return this.engine(this.pinnedRoot);
+    const repositories = await workspaceRepositories();
+    if (!repositories.length) {
+      this.disconnectReason = vscode.workspace.workspaceFolders?.length
+        ? "Webilot needs the workspace to be inside a Git repository."
+        : "Open a folder or workspace before starting Webilot.";
       await vscode.window.showWarningMessage(this.disconnectReason);
       return undefined;
     }
-    if (folder.uri.scheme !== "file") {
-      this.disconnectReason = "Webilot requires a local filesystem workspace.";
-      await vscode.window.showErrorMessage(this.disconnectReason);
-      return undefined;
-    }
-    const root = await findGitRoot(folder.uri.fsPath);
-    if (!root) {
-      this.disconnectReason = "Webilot needs the workspace to be inside a Git repository.";
-      await vscode.window.showWarningMessage(this.disconnectReason);
-      return undefined;
-    }
-    return this.engine(root);
+    if (repositories.length === 1) return this.engine(repositories[0]!.root);
+    const picked = await vscode.window.showQuickPick(
+      repositories.map((repo) => ({ label: repo.name, description: repo.root, root: repo.root })),
+      { placeHolder: "Anchor Webilot to a repository — sessions and context belong to it" },
+    );
+    return picked ? this.engine(picked.root) : undefined;
   }
 
+  /** The pinned engine, or the sole unambiguous workspace repository. Never asks, never guesses. */
   private async activeEngineSilently(): Promise<Engine | undefined> {
-    // Only a file-scheme editor names a repository. A diff preview, an untitled buffer, or an
-    // output view says nothing about where the operator is working, so the last known
-    // repository keeps the chat alive instead of pretending the session closed.
-    const uri = vscode.window.activeTextEditor?.document.uri;
-    const folder =
-      (uri?.scheme === "file" ? vscode.workspace.getWorkspaceFolder(uri) : undefined) ??
-      vscode.workspace.workspaceFolders?.find((entry) => entry.uri.scheme === "file");
-    const root = folder ? await findGitRoot(folder.uri.fsPath) : undefined;
-    const chosen = root ?? this.lastRoot;
-    return chosen ? this.engine(chosen) : undefined;
+    if (this.pinnedRoot) return this.engine(this.pinnedRoot);
+    const repositories = await workspaceRepositories();
+    if (repositories.length === 1) return this.engine(repositories[0]!.root);
+    if (repositories.length > 1)
+      this.disconnectReason =
+        "Several repositories are open. Anchor the chat with Webilot: Switch Repository…";
+    return undefined;
+  }
+
+  /** The only gesture that moves the anchor. Everything else targets the pinned repository. */
+  async pickRepository(): Promise<void> {
+    const repositories = await workspaceRepositories();
+    if (!repositories.length) {
+      await vscode.window.showWarningMessage("No Git repository is open in this workspace.");
+      return;
+    }
+    type Item = vscode.QuickPickItem & { root: string };
+    const picked = await vscode.window.showQuickPick(
+      repositories.map(
+        (repo): Item => ({
+          label: `${repo.root === this.pinnedRoot ? "$(check) " : ""}${repo.name}`,
+          description: repo.root,
+          detail:
+            repo.root === this.pinnedRoot
+              ? "The current anchor"
+              : "Switching keeps this repository's own sessions; nothing moves between repositories",
+          root: repo.root,
+        }),
+      ),
+      { placeHolder: "Anchor Webilot to a repository — the chat, its sessions, and its context" },
+    );
+    if (!picked || picked.root === this.pinnedRoot) return;
+    await this.run(async () => {
+      const engine = await this.engine(picked.root);
+      await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+      this.notice(`Anchored to ${path.basename(picked.root)}.`);
+      await this.publish(engine);
+    });
+  }
+
+  /**
+   * The engine an attach gesture targets, derived from the pinned anchor — never from where
+   * the file lives. A file from another repository is refused with both names on the table,
+   * because silently opening a session on that other repository is exactly the breakage the
+   * anchor exists to prevent. The first attach in an unpinned window pins the file's own
+   * repository: that gesture is unambiguous about where the operator is working.
+   */
+  private async engineForAttach(fileRoot: string): Promise<Engine | undefined> {
+    if (!this.pinnedRoot || this.pinnedRoot === fileRoot) return this.engine(fileRoot);
+    const choice = await vscode.window.showWarningMessage(
+      `That file lives in ${path.basename(fileRoot)}, but this chat is anchored to ${path.basename(this.pinnedRoot)}.`,
+      {
+        modal: true,
+        detail:
+          "Context and sessions belong to the anchored repository. Switch the anchor first if you meant to work there; nothing was attached.",
+      },
+      "Switch repository…",
+    );
+    if (choice === "Switch repository…") await this.pickRepository();
+    return undefined;
   }
 
   /** Repository root and repo-relative path for a URI, or a shown warning and undefined. */
@@ -512,6 +572,7 @@ export class WebilotController implements vscode.Disposable {
     if (message.type === "editSkills") return this.pickSkills();
     if (message.type === "importSkill") return this.importSkill();
     if (message.type === "pickSession") return this.pickSession();
+    if (message.type === "pickRepository") return this.pickRepository();
     if (message.type === "editTemplate") return this.pickTemplate();
     if (message.type === "readClipboard") {
       this.send({ type: "clipboard", text: await vscode.env.clipboard.readText() });
@@ -571,11 +632,10 @@ export class WebilotController implements vscode.Disposable {
         }
         case "searchAsk": {
           const hits = await engine.searchAsk(message.id);
-          this.searchHits.set(`${engine.state.sessionId}:${message.id}`, hits);
           this.notice(
             hits.length
-              ? `${hits.length} hit(s). Attach a coordinate, or deny the ask.`
-              : "No hits in this repository. Denying with not_found tells the chat honestly.",
+              ? `${hits.length} hit(s). They travel with the next message as coordinates; attach one as source, or deny the ask.`
+              : "No hits in this repository. The no-match answer travels with the next message; denying with not_found also tells the chat.",
             hits.length ? "ok" : "warn",
           );
           break;
@@ -586,7 +646,6 @@ export class WebilotController implements vscode.Disposable {
             start: message.line,
             end: message.line,
           });
-          this.searchHits.delete(`${engine.state.sessionId}:${message.id}`);
           this.notice(
             `Granted ${message.path}:${message.line}. It travels with the next message; widen it from the editor if one line is too little.`,
           );
@@ -684,7 +743,6 @@ export class WebilotController implements vscode.Disposable {
     );
     if (!picked) return;
     await engine.denyAsk(id, picked.label as Refusal);
-    this.searchHits.delete(`${engine.state.sessionId}:${id}`);
   }
 
   /* ── gates: the only paths bytes take to the clipboard ─────────────────────────────────── */
@@ -931,6 +989,7 @@ export class WebilotController implements vscode.Disposable {
       reason: this.disconnectReason,
       session: null,
       repo: null,
+      pendingAsks: [],
       task: "",
       chips: [],
       criteria: [],
@@ -982,12 +1041,27 @@ export class WebilotController implements vscode.Disposable {
           ...(state.template !== "implement" ? [`style: ${state.template}`] : []),
         ];
         message.rejection = this.rejectionView(state);
+        // Newest turn first: the freshest asks are the ones the operator is being asked to
+        // answer right now, so they sit on top of the composer popover.
+        message.pendingAsks = [...state.askLedger]
+          .filter((entry) => entry.status === "pending")
+          .sort((a, b) => Number(b.turnId) - Number(a.turnId))
+          .map((entry) => ({
+            id: entry.id,
+            kind: entry.kind,
+            display: entry.display,
+            reason: entry.reason,
+            canGrant: entry.kind === "file",
+            canSearch: entry.kind === "search",
+            ...(entry.kind === "search" && entry.hits ? { hits: entry.hits } : {}),
+          }));
         const inspected = await active.repository.inspect(active.root).catch(() => undefined);
         if (inspected)
           message.repo = {
             name: inspected.rootName,
             branch: inspected.branch,
             dirty: inspected.dirty,
+            root: active.root,
           };
         const events = await active.store.readEvents(state.sessionId);
         const byText = new Map(Object.entries(templates).map(([id, text]) => [text, id] as const));
@@ -996,7 +1070,6 @@ export class WebilotController implements vscode.Disposable {
           state,
           read: (turnId, name) => this.artifact(active, turnId, name),
           templateIdOf: (text) => byText.get(text),
-          hitsFor: (askId) => this.searchHits.get(`${state.sessionId}:${askId}`),
         });
         if (state.task.trim()) {
           const preview = await active.previewRequest().catch(() => undefined);
