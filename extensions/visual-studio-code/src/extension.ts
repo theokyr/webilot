@@ -22,6 +22,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("webilot.openInEditor", () => controller.openInEditor()),
     vscode.commands.registerCommand("webilot.pickSession", () => controller.pickSession()),
     vscode.commands.registerCommand("webilot.pickRepository", () => controller.pickRepository()),
+    vscode.commands.registerCommand("webilot.importCopilotChat", () =>
+      controller.importCopilotChat(),
+    ),
   );
 }
 

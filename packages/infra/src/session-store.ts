@@ -298,6 +298,16 @@ export class SessionStore implements SessionStorePort {
     if (state.epochStartTurn === undefined) state.epochStartTurn = "0001";
     else if (typeof state.epochStartTurn !== "string")
       throw new Error("Malformed session projection");
+    // Absent on every session that was not imported; when present it must at least carry the
+    // identity pair the import idempotency check reads.
+    if (
+      state.importedFrom !== undefined &&
+      (typeof state.importedFrom !== "object" ||
+        state.importedFrom === null ||
+        typeof state.importedFrom.harness !== "string" ||
+        typeof state.importedFrom.sourceSessionId !== "string")
+    )
+      throw new Error("Malformed session projection");
     if (verify) await this.verify(state);
     return state;
   }

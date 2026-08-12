@@ -41,8 +41,8 @@ flowchart LR
 ## Ports And Adapters
 
 - `packages/domain`: strict Zod schemas and state types. No I/O.
-- `packages/core`: deterministic context rules, budgets, protocol and patch policy, plus the UI-independent application engine expressed through ports.
-- `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters. The Git adapter owns repository inventory and fixed-search filtering: it applies standard Git ignores and the mandatory `node_modules`/`bin`/`obj` directory exclusions before an adapter can render results. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
+- `packages/core`: deterministic context rules, budgets, protocol and patch policy, plus the UI-independent application engine expressed through ports. Chat migration lives here as the harness-neutral half: a `ChatMigrationSource` port, conversion of a neutral foreign-conversation model into digest-valid turn artifacts, and idempotent-by-provenance persistence through the session-store port.
+- `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters, plus harness-specific chat-migration sources (currently GitHub Copilot Chat's VS Code storage). The Git adapter owns repository inventory and fixed-search filtering: it applies standard Git ignores and the mandatory `node_modules`/`bin`/`obj` directory exclusions before an adapter can render results. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
 - `packages/tui`: interactive terminal adapter; it contains no patch policy.
 - `extensions/visual-studio-code`: editor adapter; it bundles and invokes the application service directly, while editor selection, clipboard, rendering, and explicit operator confirmation remain UI concerns.
 - `packages/cli`: composition and argument parsing for interactive and non-interactive use.

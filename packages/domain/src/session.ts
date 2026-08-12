@@ -2,12 +2,7 @@ import type { RequestEnvelope, ResponseEnvelope } from "./protocol.js";
 import type { StoredRejection } from "./rejection.js";
 
 export type TemplateId =
-  | "implement"
-  | "investigate"
-  | "explain"
-  | "repair-patch"
-  | "review"
-  | "compact";
+  "implement" | "investigate" | "explain" | "repair-patch" | "review" | "compact";
 export interface SourceSelection {
   path: string;
   start?: number;
@@ -84,6 +79,23 @@ export interface Compaction {
   sha256: string;
   text: string;
 }
+/**
+ * Where an imported session's transcript came from. Recorded once at import; the pair of
+ * `harness` and `sourceSessionId` is the identity a re-run checks, so importing the same
+ * source conversation twice yields one session.
+ */
+export interface ImportProvenance {
+  /** Stable source-harness identifier, e.g. "vscode-copilot". */
+  harness: string;
+  sourceSessionId: string;
+  /** The file the conversation was read from, for the operator's own audit. */
+  sourcePath: string;
+  importedAt: string;
+  /** The title the source harness held, before any local de-duplication suffix. */
+  sourceTitle?: string;
+  /** When the source recorded its own creation time. Event timestamps stay import-time. */
+  sourceCreatedAt?: string;
+}
 export interface SessionState {
   schemaVersion: 1;
   sessionId: string;
@@ -113,6 +125,8 @@ export interface SessionState {
   lastRejection?: StoredRejection;
   compactions: Compaction[];
   handoff?: { armed: true; throughTurnId?: string };
+  /** Present only on sessions converted from another harness's transcript. */
+  importedFrom?: ImportProvenance;
   /** Local operator affordance; never enters a protocol envelope. */
   chatEpoch: number;
   epochStartTurn: string;

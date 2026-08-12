@@ -19,7 +19,8 @@
     "onCommand:webilot.addToContext",
     "onCommand:webilot.attachSkill",
     "onCommand:webilot.pickSkills",
-    "onCommand:webilot.importSkill"
+    "onCommand:webilot.importSkill",
+    "onCommand:webilot.importCopilotChat"
   ],
   "main": "./out/extension.cjs",
   "files": [
@@ -76,6 +77,11 @@
       {
         "command": "webilot.pickRepository",
         "title": "Switch Repository…",
+        "category": "Webilot"
+      },
+      {
+        "command": "webilot.importCopilotChat",
+        "title": "Import GitHub Copilot Chat Sessions",
         "category": "Webilot"
       }
     ],

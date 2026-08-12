@@ -1,3 +1,4 @@
+export * from "./copilot-chat.js";
 export * from "./editor.js";
 export * from "./file-context.js";
 export * from "./git-repository.js";

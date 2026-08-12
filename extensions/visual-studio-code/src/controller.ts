@@ -9,8 +9,14 @@
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { normalizeRepositoryPath, selectionLabel, templates, type Engine } from "@webilot/core";
-import { createWebilot } from "@webilot/infra";
+import {
+  importForeignSessions,
+  normalizeRepositoryPath,
+  selectionLabel,
+  templates,
+  type Engine,
+} from "@webilot/core";
+import { CopilotChatSource, SessionStore, createWebilot } from "@webilot/infra";
 import { previewPatch } from "./patch-preview.js";
 import type { ChatState, HostMessage, RejectionView, TemplateView } from "./protocol.js";
 import { isWebviewCommand, type WebviewCommand } from "./protocol.js";
@@ -374,6 +380,42 @@ export class WebilotController implements vscode.Disposable {
     });
   }
 
+  /**
+   * Converts GitHub Copilot Chat conversations recorded for the anchored repository into
+   * Webilot sessions. Idempotent by provenance: a conversation already imported is skipped, so
+   * running it again after new Copilot chats picks up only what is new. The import writes new
+   * sessions through its own store instance and never touches the session this chat holds.
+   */
+  async importCopilotChat(): Promise<void> {
+    const engine = await this.activeEngine();
+    if (!engine) return;
+    await this.run(async () => {
+      const source = new CopilotChatSource();
+      const foreign = await source.discover(engine.root);
+      if (!foreign.length) {
+        await vscode.window.showInformationMessage(
+          `No ${source.label} conversations were found for ${path.basename(engine.root)} in the VS Code profiles on this machine.`,
+        );
+        return;
+      }
+      // A fresh store: the engine's own store holds the open session's writer lock, and the
+      // import must neither trip over it nor release it.
+      const store = new SessionStore(engine.root);
+      const report = await importForeignSessions(store, foreign, path.basename(engine.root));
+      const parts = [
+        `${report.imported.length} imported`,
+        ...(report.skippedExisting ? [`${report.skippedExisting} already imported`] : []),
+        ...(report.skippedEmpty ? [`${report.skippedEmpty} empty skipped`] : []),
+      ];
+      const message = `${source.label}: ${parts.join(", ")}.`;
+      this.notice(message);
+      await vscode.window.showInformationMessage(
+        `Webilot — ${message}${report.imported.length ? " Find them under Switch Session…" : ""}`,
+      );
+      await this.publish(engine);
+    });
+  }
+
   /* ── engines ───────────────────────────────────────────────────────────────────────────── */
 
   private engine(root: string): Promise<Engine> {
@@ -429,17 +471,15 @@ export class WebilotController implements vscode.Disposable {
     }
     type Item = vscode.QuickPickItem & { root: string };
     const picked = await vscode.window.showQuickPick(
-      repositories.map(
-        (repo): Item => ({
-          label: `${repo.root === this.pinnedRoot ? "$(check) " : ""}${repo.name}`,
-          description: repo.root,
-          detail:
-            repo.root === this.pinnedRoot
-              ? "The current anchor"
-              : "Switching keeps this repository's own sessions; nothing moves between repositories",
-          root: repo.root,
-        }),
-      ),
+      repositories.map((repo): Item => ({
+        label: `${repo.root === this.pinnedRoot ? "$(check) " : ""}${repo.name}`,
+        description: repo.root,
+        detail:
+          repo.root === this.pinnedRoot
+            ? "The current anchor"
+            : "Switching keeps this repository's own sessions; nothing moves between repositories",
+        root: repo.root,
+      })),
       { placeHolder: "Anchor Webilot to a repository — the chat, its sessions, and its context" },
     );
     if (!picked || picked.root === this.pinnedRoot) return;

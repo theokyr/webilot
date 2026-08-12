@@ -6,6 +6,7 @@ export * from "./context.js";
 export * from "./disclosure.js";
 export * from "./engine.js";
 export * from "./handoff.js";
+export * from "./migration.js";
 export * from "./patch-policy.js";
 export * from "./ports.js";
 export * from "./rejection.js";

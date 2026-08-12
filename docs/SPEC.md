@@ -141,6 +141,16 @@ A rejection event MUST record the refusing stage and the enumerated error codes 
 
 Events MUST retain enough identity and diagnostic information to explain what happened without trusting the mutable projection. Secrets and unnecessary full duplicates SHOULD NOT be added to events when an immutable turn artifact already holds the evidence.
 
+### 5.4 Imported Sessions
+
+A session MAY be created by converting another harness's persisted conversation (for example a GitHub Copilot Chat session recorded by VS Code). Conversion is best-effort and split across the dependency boundary: a harness-specific source adapter in infra reads the foreign storage and reduces each conversation to a neutral model of operator text, convertible prose, and named omissions; shared core logic converts that neutral model and persists it, so supporting a further harness adds only a source adapter.
+
+An imported session MUST record provenance: the source-harness identifier, the source conversation identifier, the file it was read from, and the import time, plus the source title and source creation time when the source held them. The pair of harness and source-conversation identifiers is the import identity: an import run MUST skip a conversation whose identity is already recorded on a loadable session for the repository, so re-running an import converges instead of duplicating. Projections written before provenance existed load with no provenance; a present-but-malformed provenance MUST fail loading.
+
+Imported turns MUST be honest records rather than protocol replays. Each converted exchange persists a request artifact whose digest is computed over the artifact actually written, and, when the source held a response, a response artifact whose prose is carried in note actions; both MUST validate against the strict envelope schemas before being persisted. Content the source kept opaque or that does not convert — reasoning traces, tool internals, file-edit groups, images — MUST be either dropped (pure progress plumbing) or represented by a short note naming what was omitted; it MUST NOT be reconstructed or guessed at. Response parts of a kind the reader does not recognize MUST surface as a named omission rather than being silently dropped.
+
+Every event an import appends MUST be distinguishable from live protocol traffic (an explicit marker on the synthesized `request_built` and `response_accepted` events), and event timestamps remain the import time: when the source recorded its own times they are carried as separate source-timestamp fields, never substituted into the event clock. An imported session finishes with no open turns, a next-turn counter one past its last converted exchange, and the source title (de-duplicated locally when it collides) as its local name. Conversations attributable to no repository — an unmatched or absent workspace record — MUST NOT be imported into one, and an empty source conversation MUST NOT create a session.
+
 ## 6. Wire Protocol
 
 ### 6.1 General Rules
