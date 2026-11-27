@@ -55,12 +55,12 @@
       },
       {
         "command": "webilot.pickSkills",
-        "title": "Attach Skills…",
+        "title": "Attach Skills\u2026",
         "category": "Webilot"
       },
       {
         "command": "webilot.importSkill",
-        "title": "Import Skill…",
+        "title": "Import Skill\u2026",
         "category": "Webilot"
       },
       {
@@ -71,12 +71,12 @@
       },
       {
         "command": "webilot.pickSession",
-        "title": "Switch Session…",
+        "title": "Switch Session\u2026",
         "category": "Webilot"
       },
       {
         "command": "webilot.pickRepository",
-        "title": "Switch Repository…",
+        "title": "Switch Repository\u2026",
         "category": "Webilot"
       },
       {
@@ -167,23 +167,22 @@
   },
   "scripts": {
     "clean": "node ./scripts/clean.mjs",
-    "harness": "npm --prefix ../.. run build",
-    "compile": "tsc -p ./tsconfig.json --noEmit",
-    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --outfile=out/extension.cjs && esbuild src/webview/main.ts --bundle --format=iife --outfile=out/webview.js",
-    "build": "npm run clean && npm run harness && npm run compile && npm run bundle && tsc -p ./tsconfig.test.json",
-    "test": "npm run build && node --test ./out/test/*.test.js",
+    "compile": "tsc -p ./tsconfig.json",
+    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --conditions=source --external:vscode --outfile=out/extension.cjs && esbuild src/webview/main.ts --bundle --format=iife --conditions=source --outfile=out/webview.js",
+    "build": "npm run clean && npm run compile && npm run bundle",
+    "test": "node --conditions=source --import tsx --test \"src/test/*.test.ts\"",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --out webilot-vscode.vsix",
     "check": "npm run test && npm run package"
   },
   "dependencies": {
-    "@webilot/core": "file:../../packages/core",
-    "@webilot/infra": "file:../../packages/infra"
+    "@webilot/core": "*",
+    "@webilot/infra": "*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.95.0",
     "@vscode/vsce": "^3.6.2",
     "esbuild": "^0.25.0",
-    "typescript": "^5.8.0"
+    "typescript": "5.9.3"
   }
 }

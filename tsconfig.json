@@ -3,13 +3,12 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "baseUrl": ".",
     "paths": {
-      "@webilot/domain": ["packages/domain/src/index.ts"],
-      "@webilot/core": ["packages/core/src/index.ts"],
-      "@webilot/infra": ["packages/infra/src/index.ts"],
-      "@webilot/tui": ["packages/tui/src/index.ts"],
-      "@webilot/server": ["packages/server/src/index.ts"]
+      "@webilot/domain": ["./packages/domain/src/index.ts"],
+      "@webilot/core": ["./packages/core/src/index.ts"],
+      "@webilot/infra": ["./packages/infra/src/index.ts"],
+      "@webilot/tui": ["./packages/tui/src/index.ts"],
+      "@webilot/server": ["./packages/server/src/index.ts"]
     },
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -20,6 +19,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["packages/**/*.ts", "test/**/*.ts"],
-  "exclude": ["packages/web/src"]
+  "include": ["./packages/**/*.ts", "test/**/*.ts"],
+  "exclude": ["./packages/web/src"]
 }

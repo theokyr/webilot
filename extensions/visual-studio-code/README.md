@@ -55,11 +55,11 @@ Model prose — summaries, messages, notes, ask reasons, continuations — is pr
 
 ## Build and test
 
-From the repository root:
+The extension is an npm workspace of the repository, so one `npm install` at the root installs everything it needs, `@types/vscode` included. Workspace packages resolve to their TypeScript sources through the `source` export condition, so typechecking, testing and bundling the extension need no prior monorepo build, and the repository's own pinned TypeScript is the one that runs. From the repository root:
 
 ```sh
-npm run vsc:prepare   # install the extension's dependencies
-npm run vsc:test      # build the harness and the extension, run its tests
+npm install           # once; installs every workspace
+npm run vsc:test      # run the extension's tests
 npm run vsc:package   # produce webilot-vscode.vsix
 npm run vsc:install   # package, then install into codium (or code) from PATH
 npm run vsc:install -- code            # target a specific editor from PATH
@@ -69,7 +69,7 @@ npm run vsc:install -- /opt/vscode-insiders/bin/code-insiders   # or a concrete 
 
 A path target lets an extracted-but-not-installed build receive the extension — point at the `bin/` CLI shim inside it (on Windows, the `.cmd` file, e.g. `C:\tools\VSCode-insiders\bin\code-insiders.cmd`).
 
-The same scripts exist inside `extensions/visual-studio-code` as `npm install` / `npm test` / `npm run package`. To install by hand:
+The same scripts exist inside `extensions/visual-studio-code` as `npm test` / `npm run package`. To install by hand:
 
 ```sh
 codium --install-extension extensions/visual-studio-code/webilot-vscode.vsix --force

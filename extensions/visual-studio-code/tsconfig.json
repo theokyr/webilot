@@ -3,13 +3,20 @@
     "target": "ES2022",
     "module": "Node16",
     "moduleResolution": "Node16",
+    // Resolve workspace packages to their TypeScript sources, so typechecking and
+    // bundling need no prior monorepo build.
+    "customConditions": ["source"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
     "useUnknownInCatchVariables": true,
-    "sourceMap": true,
-    "types": ["node", "vscode"]
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    // `vscode` types arrive through `import * as vscode from "vscode"`; listing them in
+    // `types` breaks whenever @types/vscode is not resolvable from the tsconfig directory.
+    "types": ["node"]
   },
   "include": ["src/**/*.ts"]
 }

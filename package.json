@@ -5,7 +5,8 @@
   "type": "module",
   "private": true,
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "extensions/visual-studio-code"
   ],
   "bin": {
     "webilot": "packages/cli/dist/bin.js",
@@ -16,7 +17,7 @@
   },
   "scripts": {
     "dev": "tsx packages/cli/src/bin.ts",
-    "typecheck": "tsc --noEmit && tsc -p packages/web --noEmit",
+    "typecheck": "tsc -b packages/server && tsc --noEmit && tsc -p packages/web --noEmit && npm --workspace webilot-vscode run compile",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -24,10 +25,10 @@
     "build": "tsc -b packages/domain packages/core packages/infra packages/tui packages/cli packages/server && tsc -p packages/web",
     "web": "node scripts/web.mjs",
     "web:dev": "node scripts/web.mjs --watch",
-    "vsc:prepare": "npm --prefix extensions/visual-studio-code install",
-    "vsc:build": "npm --prefix extensions/visual-studio-code run build",
-    "vsc:test": "npm --prefix extensions/visual-studio-code run test",
-    "vsc:package": "npm --prefix extensions/visual-studio-code run package",
+    "vsc:prepare": "npm install",
+    "vsc:build": "npm --workspace webilot-vscode run build",
+    "vsc:test": "npm --workspace webilot-vscode run test",
+    "vsc:package": "npm --workspace webilot-vscode run package",
     "vsc:install": "npm run vsc:package && node scripts/vsc-install.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
   },
@@ -38,7 +39,7 @@
     "eslint-config-prettier": "^10.0.0",
     "prettier": "^3.0.0",
     "tsx": "^4.20.0",
-    "typescript": "^5.8.0",
+    "typescript": "5.9.3",
     "typescript-eslint": "^8.0.0"
   },
   "license": "MIT"
