@@ -21,7 +21,8 @@
     "out/host.cjs",
     "out/ui/**",
     "media/webilot.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "contributes": {
     "commands": [

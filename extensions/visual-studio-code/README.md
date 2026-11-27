@@ -61,13 +61,13 @@ The extension is an npm workspace of the repository, so one `npm install` at the
 npm install           # once; installs every workspace
 npm run vsc:test      # run the extension's tests
 npm run vsc:package   # produce webilot-vscode.vsix
-npm run vsc:install   # package, then install into codium (or code) from PATH
+npm run vsc:install   # package, then install into the first of codium, code, code-insiders found
 npm run vsc:install -- code            # target a specific editor from PATH
 npm run vsc:install -- codium code    # or several
 npm run vsc:install -- /opt/vscode-insiders/bin/code-insiders   # or a concrete CLI binary
 ```
 
-A path target lets an extracted-but-not-installed build receive the extension — point at the `bin/` CLI shim inside it (on Windows, the `.cmd` file, e.g. `C:\tools\VSCode-insiders\bin\code-insiders.cmd`).
+With no argument the script also looks in the usual Windows install folders (per-user and Program Files) for VSCodium, VS Code, and VS Code Insiders. On Windows, npm escapes script arguments with carets; the script undoes that, but the simplest form there is `$env:WEBILOT_EDITOR = "C:\path\to\code-insiders.cmd"; npm run vsc:install`, or calling `node scripts/vsc-install.mjs <path>` directly after `npm run vsc:package`. A path target lets an extracted-but-not-installed build receive the extension — point at the `bin/` CLI shim inside it (on Windows, the `.cmd` file, e.g. `C:\tools\VSCode-insiders\bin\code-insiders.cmd`).
 
 The same scripts exist inside `extensions/visual-studio-code` as `npm test` / `npm run package`. To install by hand:
 
