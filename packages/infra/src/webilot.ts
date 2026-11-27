@@ -8,6 +8,8 @@ export interface CreateWebilotOptions extends EngineOptions {
   sessionName?: string;
   /** Default true. False inspects the repository without creating or locking a session. */
   open?: boolean;
+  /** Sessions home; defaults to WEBILOT_HOME or ~/.webilot. */
+  home?: string;
 }
 
 /** Inspect the repository and return the UI-independent application service. */
@@ -16,7 +18,7 @@ export async function createWebilot(
   options: CreateWebilotOptions = {},
 ): Promise<Engine> {
   const repository = await inspectRepository(resolve(repositoryPath));
-  const store = new SessionStore(repository.root);
+  const store = new SessionStore(repository.root, options.home);
   // Sessions used to live in the repository. Moving them is a startup step rather than an
   // operator chore, because every other path here assumes one home for a project's sessions.
   const moved = await store.migrateLegacySessions();
