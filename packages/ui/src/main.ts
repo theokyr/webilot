@@ -460,111 +460,23 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
               rowText(row),
             ),
           ),
-          card.grantAll
-            ? el(
-                "div",
-                { class: "buttons" },
-                el(
-                  "button",
-                  {
-                    class: "btn btn-primary",
-                    type: "button",
-                    title:
-                      "Grant every pending file ask exactly as locally resolved. Attached context authorizes patches to it.",
-                    onClick: () => post({ type: "grantAllAsks" }),
-                  },
-                  `Accept all ${card.grantAll} files`,
-                ),
-              )
-            : null,
           card.asks.map((ask) =>
             el(
               "div",
-              { class: `ask is-${ask.status}` },
+              {
+                class: `ask is-${ask.status}`,
+                title: `Asked because (from web chat): ${ask.reason}`,
+              },
+              el("span", { class: "pill" }, ask.kind),
+              el("span", { class: "askdisplay trunc" }, ask.display),
               el(
-                "div",
-                { class: "askhead" },
-                el("span", { class: "pill" }, ask.kind),
-                el("span", { class: "pill" }, ask.status),
-                ask.refusal ? el("span", { class: "pill pill-warn" }, ask.refusal) : null,
+                "span",
+                { class: ask.refusal ? "pill pill-warn" : "pill" },
+                ask.refusal ??
+                  (ask.hits
+                    ? `${ask.hits.length} hit${ask.hits.length === 1 ? "" : "s"}`
+                    : ask.status),
               ),
-              el("div", { class: "askdisplay" }, ask.display),
-              el(
-                "div",
-                { class: "row row-untrusted" },
-                el("div", { class: "rowlabel" }, "reason · from web chat"),
-                prose("rowtext", ask.reason),
-              ),
-              ask.canGrant || ask.canSearch || ask.canDeny
-                ? el(
-                    "div",
-                    { class: "buttons" },
-                    ask.canGrant
-                      ? el(
-                          "button",
-                          {
-                            class: "btn btn-primary",
-                            type: "button",
-                            title:
-                              "Attach this file to context. Attached context authorizes patches to it.",
-                            onClick: () => post({ type: "grantAsk", id: ask.id }),
-                          },
-                          "Grant",
-                        )
-                      : null,
-                    ask.canSearch
-                      ? el(
-                          "button",
-                          {
-                            class: "btn btn-primary",
-                            type: "button",
-                            title:
-                              "Runs a fixed-string git grep locally. It returns coordinates, never content, and grants nothing by itself.",
-                            onClick: () => post({ type: "searchAsk", id: ask.id }),
-                          },
-                          ask.hits ? "Search again" : "Search repository",
-                        )
-                      : null,
-                    ask.canDeny
-                      ? el(
-                          "button",
-                          {
-                            class: "btn",
-                            type: "button",
-                            onClick: () => void deny(ask.id),
-                          },
-                          "Deny…",
-                        )
-                      : null,
-                  )
-                : null,
-              ask.hits
-                ? ask.hits.length
-                  ? el(
-                      "div",
-                      { class: "hits" },
-                      ask.hits.map((hit) =>
-                        el(
-                          "button",
-                          {
-                            class: "hit",
-                            type: "button",
-                            title: `Attach ${hit.path}:${hit.line} as the granted coordinate`,
-                            onClick: () =>
-                              post({
-                                type: "grantAskHit",
-                                id: ask.id,
-                                path: hit.path,
-                                line: hit.line,
-                              }),
-                          },
-                          el("span", { class: "hit-at" }, `${hit.path}:${hit.line}`),
-                          el("span", { class: "hit-excerpt" }, hit.excerpt),
-                        ),
-                      ),
-                    )
-                  : el("div", { class: "hint" }, "No hits — deny with not_found to say so.")
-                : null,
             ),
           ),
           card.offerApply
@@ -677,7 +589,8 @@ let transcriptKey = "";
 
 function renderTranscript(): void {
   if (!state) return;
-  const key = JSON.stringify([state.version, state.transcript.length]);
+  // The host changes transcriptRev exactly when the transcript changes; nothing else repaints it.
+  const key = `${state.session?.id ?? ""}:${state.transcriptRev}`;
   if (key === transcriptKey) return;
   transcriptKey = key;
   const pinned =
@@ -803,6 +716,15 @@ function showNotice(text: string, tone: "ok" | "warn" | "danger"): void {
 
 /* ── pending-ask popover: grant context right where the next message is written ──────────── */
 
+let askbarOpen = true;
+const openHits = new Set<string>();
+const HITS_SHOWN = 8;
+
+/**
+ * Everything the model asked for, one line each, with one button that answers all of it. File
+ * asks are granted; searches already ran when the reply arrived and show their hit counts, with
+ * the hits themselves one click away rather than spread across the panel.
+ */
 function renderAskbar(): void {
   const asks = state?.session ? state.pendingAsks : [];
   if (!asks.length) {
@@ -810,7 +732,103 @@ function renderAskbar(): void {
     askbarHost.className = "";
     return;
   }
-  const grantable = asks.filter((ask) => ask.canGrant).length;
+  const actionable = asks.filter((ask) => ask.canGrant || (ask.canSearch && !ask.hits)).length;
+  const row = (ask: (typeof asks)[number]): Child[] => {
+    const hits = ask.hits;
+    const expanded = openHits.has(ask.id);
+    return [
+      el(
+        "div",
+        { class: "askrow", title: `Asked because (from web chat): ${ask.reason}` },
+        el(
+          "span",
+          { class: `askkind askkind-${ask.kind}` },
+          ask.kind === "search" ? "⌕" : ask.kind === "file" ? "▤" : "›",
+        ),
+        el("span", { class: "askrow-display trunc" }, ask.display),
+        hits
+          ? el(
+              "button",
+              {
+                class: "linkbtn",
+                type: "button",
+                title: hits.length
+                  ? "Show the hits; click one to attach that line"
+                  : "No match; that answer travels too",
+                onClick: () => {
+                  if (expanded) openHits.delete(ask.id);
+                  else openHits.add(ask.id);
+                  renderAskbar();
+                },
+              },
+              hits.length
+                ? `${hits.length} hit${hits.length === 1 ? "" : "s"} ${expanded ? "▾" : "▸"}`
+                : "no match",
+            )
+          : null,
+        ask.canGrant
+          ? el(
+              "button",
+              {
+                class: "btn btn-sm btn-primary",
+                type: "button",
+                title: "Attach this file; it travels with the next message",
+                onClick: () => post({ type: "grantAsk", id: ask.id }),
+              },
+              "Grant",
+            )
+          : null,
+        ask.canSearch && !hits
+          ? el(
+              "button",
+              {
+                class: "btn btn-sm",
+                type: "button",
+                onClick: () => post({ type: "searchAsk", id: ask.id }),
+              },
+              "Search",
+            )
+          : null,
+        el(
+          "button",
+          {
+            class: "iconbtn",
+            type: "button",
+            title: "Refuse with a typed reason the model will see",
+            onClick: () => void deny(ask.id),
+          },
+          "✕",
+        ),
+      ),
+      hits && expanded && hits.length
+        ? el(
+            "div",
+            { class: "askhits" },
+            hits.slice(0, HITS_SHOWN).map((hit) =>
+              el(
+                "button",
+                {
+                  class: "askhit",
+                  type: "button",
+                  title: `Attach ${hit.path}:${hit.line}\n${hit.excerpt}`,
+                  onClick: () =>
+                    post({ type: "grantAskHit", id: ask.id, path: hit.path, line: hit.line }),
+                },
+                el("span", { class: "askhit-at trunc" }, `${hit.path}:${hit.line}`),
+                el("span", { class: "askhit-excerpt trunc" }, hit.excerpt.trim()),
+              ),
+            ),
+            hits.length > HITS_SHOWN
+              ? el(
+                  "span",
+                  { class: "hint" },
+                  `…and ${hits.length - HITS_SHOWN} more; all travel with the next message`,
+                )
+              : null,
+          )
+        : null,
+    ];
+  };
   fill(
     askbarHost,
     el(
@@ -820,101 +838,35 @@ function renderAskbar(): void {
         "div",
         { class: "askbar-head" },
         el(
-          "span",
-          { class: "askbar-title" },
-          `The model asked for ${asks.length} thing${asks.length > 1 ? "s" : ""}`,
+          "button",
+          {
+            class: "askbar-title",
+            type: "button",
+            onClick: () => {
+              askbarOpen = !askbarOpen;
+              renderAskbar();
+            },
+          },
+          `${askbarOpen ? "▾" : "▸"} The model asked for ${asks.length} thing${asks.length > 1 ? "s" : ""}`,
         ),
         el("span", { class: "spacer" }),
-        grantable >= 2
+        actionable
           ? el(
               "button",
               {
-                class: "btn btn-primary",
+                class: "btn btn-sm btn-primary",
                 type: "button",
-                title:
-                  "Grant every pending file ask exactly as locally resolved. Attached context authorizes patches to it.",
-                onClick: () => post({ type: "grantAllAsks" }),
+                title: "Grant every file ask and run every search. Nothing is sent until you send.",
+                onClick: () => post({ type: "acceptAllAsks" }),
               },
-              `Grant all ${grantable} files`,
+              actionable > 1 ? `Accept all ${actionable}` : "Accept",
             )
-          : null,
+          : el("span", { class: "hint" }, "Answers travel with your next message"),
       ),
-      el(
-        "div",
-        { class: "askbar-list" },
-        asks.map((ask) => [
-          el(
-            "div",
-            { class: "askbar-item", title: `Asked because (from web chat): ${ask.reason}` },
-            el("span", { class: "pill" }, ask.kind),
-            el("span", { class: "askbar-display trunc" }, ask.display),
-            ask.canGrant
-              ? el(
-                  "button",
-                  {
-                    class: "btn btn-primary btn-sm",
-                    type: "button",
-                    title:
-                      "Attach this file to context. Attached context authorizes patches to it.",
-                    onClick: () => post({ type: "grantAsk", id: ask.id }),
-                  },
-                  "Grant",
-                )
-              : null,
-            ask.canSearch
-              ? el(
-                  "button",
-                  {
-                    class: "btn btn-primary btn-sm",
-                    type: "button",
-                    title:
-                      "Runs a fixed-string git grep locally. Hits travel with the next message as coordinates.",
-                    onClick: () => post({ type: "searchAsk", id: ask.id }),
-                  },
-                  "Search",
-                )
-              : null,
-            el(
-              "button",
-              {
-                class: "btn btn-sm",
-                type: "button",
-                title: "Refuse with a typed reason the model will see",
-                onClick: () => void deny(ask.id),
-              },
-              "Deny…",
-            ),
-          ),
-          ask.hits?.length
-            ? el(
-                "div",
-                { class: "askbar-hits" },
-                ask.hits.map((hit) =>
-                  el(
-                    "button",
-                    {
-                      class: "hit",
-                      type: "button",
-                      title: `Attach ${hit.path}:${hit.line} as the granted coordinate`,
-                      onClick: () =>
-                        post({ type: "grantAskHit", id: ask.id, path: hit.path, line: hit.line }),
-                    },
-                    el("span", { class: "hit-at" }, `${hit.path}:${hit.line}`),
-                    el("span", { class: "hit-excerpt" }, hit.excerpt),
-                  ),
-                ),
-              )
-            : null,
-        ]),
-      ),
-      el(
-        "span",
-        { class: "hint" },
-        "Granted context travels with the next message you send. Details live on the ask cards above.",
-      ),
+      askbarOpen ? el("div", { class: "askbar-list" }, asks.map(row)) : null,
     ),
   );
-  askbarHost.className = "composer askbar-wrap";
+  askbarHost.className = "askbar-wrap";
 }
 
 /* ── attach menu ─────────────────────────────────────────────────────────────────────────── */
@@ -1262,7 +1214,6 @@ platform.subscribe(
       openCount = open;
       mode = null;
     }
-    transcriptKey = "";
     render();
   },
   (next) => showNotice(next.text, next.tone),

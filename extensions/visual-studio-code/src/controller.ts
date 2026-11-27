@@ -197,6 +197,7 @@ export class WebilotController implements vscode.Disposable {
       templates: [],
       preview: null,
       openTurns: [],
+      transcriptRev: "",
       transcript: [],
       rejection: null,
       flags: [],

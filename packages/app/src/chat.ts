@@ -78,6 +78,11 @@ export class ChatService {
   private readonly listeners = new Set<(state: ChatState) => void>();
   private readonly artifacts = new Map<string, string>();
   private transcriptCache?: { key: string; views: TurnView[] };
+  private inspected?: {
+    at: number;
+    value: Awaited<ReturnType<Engine["repository"]["inspect"]>> | undefined;
+  };
+  private previewCache?: { key: string; value: ChatState["preview"] };
   /** A notice produced outside any command, delivered with the next state. */
   private pending?: Notice;
   readonly index: FileIndex;
@@ -138,11 +143,38 @@ export class ChatService {
     return () => this.listeners.delete(listener);
   }
 
-  /** Builds the state once and hands it to every subscriber. */
-  async publish(): Promise<ChatState> {
-    const state = await this.state();
+  private last?: ChatState;
+  private building?: Promise<ChatState>;
+  private dirty = false;
+
+  /**
+   * Hands every subscriber the current state. Builds are coalesced: while one is running, any
+   * number of further requests produce exactly one more build when it finishes.
+   */
+  publish(): Promise<ChatState> {
+    if (this.building) {
+      this.dirty = true;
+      return this.building;
+    }
+    this.building = (async () => {
+      let state: ChatState;
+      do {
+        this.dirty = false;
+        state = await this.state();
+        this.last = state;
+        for (const listener of this.listeners) listener(state);
+      } while (this.dirty);
+      return state;
+    })().finally(() => delete this.building);
+    return this.building;
+  }
+
+  /** Only the busy flag moved: resend the last state rather than rebuilding it. */
+  private announceBusy(): void {
+    if (!this.last) return;
+    const state: ChatState = { ...this.last, busy: this.busy > 0, version: ++this.version };
+    this.last = state;
     for (const listener of this.listeners) listener(state);
-    return state;
   }
 
   private ready(): Engine {
@@ -159,7 +191,7 @@ export class ChatService {
   /** Runs one command after every earlier one, then republishes. Never throws. */
   command(command: ClientCommand): Promise<CommandResult> {
     this.busy++;
-    void this.publish();
+    this.announceBusy();
     return this.serial(async () => {
       try {
         return await this.execute(command);
@@ -168,6 +200,8 @@ export class ChatService {
       } finally {
         this.busy--;
         if (command.type === "applyPatch" || command.type === "attach") this.index.invalidate();
+        if (command.type === "applyPatch") delete this.inspected;
+        // The answer goes back at once; the state follows on the stream as soon as it is built.
         void this.publish();
       }
     });
@@ -486,6 +520,24 @@ export class ChatService {
           ),
         });
       }
+      case "acceptAllAsks": {
+        const { granted, failed } = await engine.grantAllAsks();
+        const searched = await this.runSearches(engine, engine.state.askLedger);
+        return ok({
+          notice: note(
+            [
+              granted.length
+                ? `Granted ${granted.length} file ask(s); they travel with the next message.`
+                : "",
+              searched ?? "",
+              ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
+            ]
+              .filter(Boolean)
+              .join(" ") || "Nothing was left to accept.",
+            failed.length ? "warn" : "ok",
+          ),
+        });
+      }
       case "searchAsk": {
         const hits = await engine.searchAsk(command.id);
         return ok({
@@ -609,6 +661,12 @@ export class ChatService {
     try {
       // Byte-exact: no trim, no CRLF normalization, no re-serialization anywhere on this path.
       const result = await engine.receive(raw);
+      // A search ask is a fixed-string git grep that returns coordinates only and discloses
+      // nothing until the operator sends; running it at once saves a click per search.
+      const searched = await this.runSearches(
+        engine,
+        engine.state.askLedger.filter((entry) => entry.turnId === result.turnId),
+      );
       return ok({
         accepted: true,
         notice: note(
@@ -616,6 +674,7 @@ export class ChatService {
             result.resolvedStale
               ? `Reply accepted for ${result.turnId} — it answered an older message than the last one you sent.`
               : `Reply accepted for ${result.turnId}.`,
+            ...(searched ? [searched] : []),
             ...result.warnings,
           ].join(" "),
           result.warnings.length ? "warn" : "ok",
@@ -644,6 +703,20 @@ export class ChatService {
         notice: note("Rejected. The details are below the reply box.", "danger"),
       };
     }
+  }
+
+  /** Runs every pending, unrun search ask among `entries`; returns a one-line summary. */
+  private async runSearches(
+    engine: Engine,
+    entries: SessionState["askLedger"],
+  ): Promise<string | undefined> {
+    const searches = entries.filter(
+      (entry) => entry.kind === "search" && entry.status === "pending" && entry.hits === undefined,
+    );
+    if (!searches.length) return undefined;
+    let hits = 0;
+    for (const entry of searches) hits += (await engine.searchAsk(entry.id)).length;
+    return `Ran ${searches.length} search${searches.length === 1 ? "" : "es"} locally (${hits} hit${hits === 1 ? "" : "s"}); the results travel with your next message as coordinates.`;
   }
 
   private async artifact(engine: Engine, turnId: string, name: string): Promise<string> {
@@ -690,6 +763,7 @@ export class ChatService {
       templates: [],
       preview: null,
       openTurns: [],
+      transcriptRev: "",
       transcript: [],
       rejection: null,
       flags: [],
@@ -739,9 +813,21 @@ export class ChatService {
         ...(state.template !== "implement" ? [`style: ${state.template}`] : []),
       ];
       message.rejection = this.rejectionView(state);
+      const answered = state.activeRequest?.turnId;
+      const sentSince = answered !== undefined && state.nextTurn - 1 > Number(answered);
       // Newest turn first: the freshest asks are the ones being asked right now.
       message.pendingAsks = [...state.askLedger]
-        .filter((entry) => entry.status === "pending")
+        // Only the latest reply's asks, and only until the next message goes out: an ask the
+        // operator sent past was answered by omission, and stays a record on its turn's card
+        // rather than following them into every later turn. A search whose hits already
+        // travelled has been answered too.
+        .filter(
+          (entry) =>
+            entry.status === "pending" &&
+            entry.turnId === answered &&
+            !sentSince &&
+            !(entry.kind === "search" && entry.carriedIn),
+        )
         .sort((a, b) => Number(b.turnId) - Number(a.turnId))
         .map((entry) => ({
           id: entry.id,
@@ -752,7 +838,14 @@ export class ChatService {
           canSearch: entry.kind === "search",
           ...(entry.kind === "search" && entry.hits ? { hits: entry.hits } : {}),
         }));
-      const inspected = await engine.repository.inspect(engine.root).catch(() => undefined);
+      // `git status` on a large worktree is the slowest part of a state; a few seconds of
+      // staleness in a branch pill is not worth paying it on every click.
+      if (!this.inspected || Date.now() - this.inspected.at > 3000)
+        this.inspected = {
+          at: Date.now(),
+          value: await engine.repository.inspect(engine.root).catch(() => undefined),
+        };
+      const inspected = this.inspected.value;
       const repo: RepoView = {
         id: this.id,
         name: inspected?.rootName ?? basename(engine.root),
@@ -778,10 +871,20 @@ export class ChatService {
         };
       }
       message.transcript = this.transcriptCache.views;
+      message.transcriptRev = key;
+      // Packing a preview reads and tokenizes every attached file; it is recomputed only when the
+      // session moved, which every edit to task, selections, or skills does.
       if (state.task.trim()) {
-        const preview = await engine.previewRequest().catch(() => undefined);
-        if (preview)
-          message.preview = { tokens: preview.estimatedTokens, omitted: preview.omitted.length };
+        if (this.previewCache?.key !== key) {
+          const preview = await engine.previewRequest().catch(() => undefined);
+          this.previewCache = {
+            key,
+            value: preview
+              ? { tokens: preview.estimatedTokens, omitted: preview.omitted.length }
+              : null,
+          };
+        }
+        message.preview = this.previewCache.value;
       }
     } catch {
       /* a partial state still renders; the transcript simply shows what was read */

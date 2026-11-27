@@ -96,9 +96,14 @@ export function browserPlatform(): Platform & {
     if (!repo || !listeners) return;
     const [onState, onNotice] = listeners;
     const stream = new EventSource(`/api/r/${repo}/events?t=${encodeURIComponent(held.token)}`);
-    stream.addEventListener("state", (event) =>
-      onState(JSON.parse((event as MessageEvent<string>).data)),
-    );
+    let transcript: ChatState["transcript"] = [];
+    stream.addEventListener("state", (event) => {
+      const next = JSON.parse((event as MessageEvent<string>).data) as ChatState;
+      // An omitted transcript means "unchanged since the last frame on this stream".
+      if (next.transcript) transcript = next.transcript;
+      else next.transcript = transcript;
+      onState(next);
+    });
     stream.addEventListener("notice", (event) =>
       onNotice(JSON.parse((event as MessageEvent<string>).data)),
     );

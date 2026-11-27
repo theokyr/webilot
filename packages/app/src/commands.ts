@@ -39,6 +39,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   strict({ type: z.literal("applyPatch"), confirmed }),
   strict({ type: z.literal("grantAsk"), id: z.string().min(1).max(64) }),
   strict({ type: z.literal("grantAllAsks") }),
+  strict({ type: z.literal("acceptAllAsks") }),
   strict({
     type: z.literal("grantAskHit"),
     id: z.string().min(1).max(64),

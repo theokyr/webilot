@@ -288,3 +288,61 @@ test("host and CLI arguments parse, and nonsense is refused", () => {
   assert.equal(parseCli(["--no-open"]).open, false);
   assert.equal(parseCli([]).repository, process.cwd());
 });
+
+test("searches run when a reply arrives, one gesture answers every ask, and searched asks retire once sent", async () => {
+  const root = await repository({ "a.txt": "needle one\n", "b.txt": "needle two\n" });
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const sent = await api.command(id, { type: "send", text: "find it", confirmed: true });
+      assert.ok(sent.ok && sent.copy);
+      const { turnId } = JSON.parse(sent.copy) as { turnId: string };
+      const accepted = await api.command(id, {
+        type: "accept",
+        raw: JSON.stringify({
+          protocol: "webilot/1",
+          kind: "response",
+          turnId,
+          status: "needs_context",
+          summary: "s",
+          actions: [
+            {
+              type: "request_context",
+              requests: [
+                { ask: "search", query: "needle", reason: "where" },
+                { ask: "search", query: "absent-text", reason: "is it there" },
+                { ask: "file", path: "b.txt", reason: "read it" },
+              ],
+            },
+          ],
+          continuation: null,
+        }),
+      });
+      assert.ok(accepted.ok, JSON.stringify(accepted));
+      assert.match(accepted.notice?.text ?? "", /Ran 2 searches locally \(2 hits\)/);
+      let state = await api.state(id);
+      assert.deepEqual(
+        state.pendingAsks.map((ask) => [ask.kind, ask.hits?.length]),
+        [
+          ["search", 2],
+          ["search", 0],
+          ["file", undefined],
+        ],
+      );
+      const all = await api.command(id, { type: "acceptAllAsks" });
+      assert.ok(all.ok);
+      state = await api.state(id);
+      assert.deepEqual(
+        state.chips.map((chip) => chip.label),
+        ["b.txt"],
+      );
+      // Sending carries the hits; the answered searches then stop asking for attention.
+      await api.command(id, { type: "send", text: "next", confirmed: true });
+      state = await api.state(id);
+      assert.deepEqual(state.pendingAsks, []);
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

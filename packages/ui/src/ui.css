@@ -439,7 +439,7 @@ textarea:focus {
 .md .md-pre {
   margin: 4px 0;
   padding: 6px 8px;
-  overflow-x: auto;
+  overflow: hidden;
   background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12));
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -447,7 +447,7 @@ textarea:focus {
 .md .md-pre code {
   background: none;
   padding: 0;
-  white-space: pre;
+  white-space: pre-wrap;
   font-size: 11px;
 }
 .md .md-h {
@@ -490,23 +490,27 @@ textarea:focus {
   overflow-wrap: anywhere;
 }
 
-/* ── pending-ask popover above the composer ── */
+/* ── pending asks, above the composer: one line each, one scroll at most ── */
 .askbar-wrap {
+  flex: none;
+  padding: 6px 10px 0;
   border-top: 1px solid var(--border);
 }
 .askbar {
   border: 1px solid var(--accent);
   border-radius: 8px;
-  padding: 6px 8px;
+  padding: 4px 6px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
   background: var(--card);
+  min-width: 0;
 }
 .askbar-head {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
 }
 .askbar-head .spacer {
   flex: 1;
@@ -518,36 +522,83 @@ textarea:focus {
 .askbar-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 180px;
+  max-height: 32vh;
   overflow-y: auto;
+  overflow-x: hidden;
 }
-.askbar-item {
+.askrow {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
+  min-width: 0;
 }
-.askbar-display {
+.askkind {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--muted);
+}
+.askrow-display {
   flex: 1;
   font-family: var(--vscode-editor-font-family);
   font-size: 11px;
 }
-.askbar-hits {
+.linkbtn {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+}
+.linkbtn:hover {
+  text-decoration: underline;
+}
+.btn-sm {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 8px;
+}
+.askhits {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 0 0 3px 14px;
+  margin: 0 0 4px 20px;
+  min-width: 0;
+}
+.askhit {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  text-align: left;
+  padding: 1px 4px;
+  border-radius: 3px;
+  min-width: 0;
+}
+.askhit:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+.askhit-at {
+  flex: none;
+  max-width: 55%;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 11px;
+}
+.askhit-excerpt {
+  flex: 1;
+  color: var(--muted);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 11px;
 }
 
 /* ── diff ── */
 .diff {
   max-height: 240px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
   border-top: 1px solid var(--border);
   font-family: var(--vscode-editor-font-family);
   font-size: 11px;
   line-height: 1.5;
-  white-space: pre;
+  white-space: pre-wrap;
   padding: 4px 0;
 }
 .diff div {
@@ -568,55 +619,21 @@ textarea:focus {
   color: var(--muted);
 }
 
-/* ── asks ── */
+/* ── asks on a transcript card: a record, one line each; acting happens in the ask bar ── */
 .ask {
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 5px 7px;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 0;
 }
 .ask.is-refused {
   opacity: 0.7;
 }
-.askhead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-}
 .askdisplay {
+  flex: 1;
   font-family: var(--vscode-editor-font-family);
   font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.hits {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.hit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  text-align: left;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 2px 6px;
-}
-.hit:hover {
-  border-color: var(--accent);
-}
-.hit-at {
-  font-family: var(--vscode-editor-font-family);
-  font-size: 11px;
-}
-.hit-excerpt {
-  color: var(--muted);
-  font-size: 11px;
-  overflow-wrap: anywhere;
 }
 
 /* ── banners ── */
@@ -935,4 +952,20 @@ textarea:focus {
 }
 .right {
   align-items: center;
+}
+
+/* Nothing in the chat scrolls sideways: long lines wrap, and flex children may shrink. */
+.transcript {
+  overflow-x: hidden;
+}
+.turn,
+.bubble,
+.card,
+.cardbody,
+.row,
+.rowtext {
+  min-width: 0;
+}
+.rowtext {
+  overflow-wrap: anywhere;
 }

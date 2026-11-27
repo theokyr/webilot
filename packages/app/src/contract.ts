@@ -172,6 +172,11 @@ export interface ChatState {
   templates: TemplateView[];
   preview: { tokens: number; omitted: number } | null;
   openTurns: { turnId: string; attempts: number; builtAt: string }[];
+  /**
+   * Changes exactly when the transcript does. A stream may omit `transcript` from a state whose
+   * `transcriptRev` equals the previous one it sent; the client keeps the one it holds.
+   */
+  transcriptRev: string;
   transcript: TurnView[];
   rejection: RejectionView | null;
   flags: string[];
@@ -230,6 +235,8 @@ export type ClientCommand =
   | { type: "applyPatch"; confirmed?: boolean }
   | { type: "grantAsk"; id: string }
   | { type: "grantAllAsks" }
+  /** Every pending ask answered at once: file asks granted, unrun searches run. */
+  | { type: "acceptAllAsks" }
   /** Grants a search ask as one locally derived coordinate the operator clicked. */
   | { type: "grantAskHit"; id: string; path: string; line: number }
   | { type: "searchAsk"; id: string }
@@ -310,6 +317,7 @@ const COMMANDS: ReadonlySet<string> = new Set<ClientCommand["type"]>([
   "applyPatch",
   "grantAsk",
   "grantAllAsks",
+  "acceptAllAsks",
   "grantAskHit",
   "searchAsk",
   "denyAsk",

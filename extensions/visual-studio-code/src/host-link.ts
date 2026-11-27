@@ -123,6 +123,7 @@ export class HostLink {
           }
           delay = 250;
           let buffer = "";
+          let transcript: ChatState["transcript"] = [];
           res.setEncoding("utf8");
           res.on("data", (chunk: string) => {
             buffer += chunk;
@@ -137,8 +138,13 @@ export class HostLink {
                 else if (line.startsWith("data: ")) data += line.slice(6);
               }
               if (!data) continue;
-              if (event === "state") onState(JSON.parse(data) as ChatState);
-              else if (event === "notice") onNotice(JSON.parse(data) as Notice);
+              if (event === "state") {
+                const next = JSON.parse(data) as ChatState;
+                // An omitted transcript means "unchanged since the last frame on this stream".
+                if (next.transcript) transcript = next.transcript;
+                else next.transcript = transcript;
+                onState(next);
+              } else if (event === "notice") onNotice(JSON.parse(data) as Notice);
             }
           });
           res.on("end", retry);

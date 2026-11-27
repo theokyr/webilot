@@ -10,6 +10,8 @@ interface Client {
   pending?: ChatState;
   notices: Notice[];
   writable: boolean;
+  /** The transcript revision this client already holds. */
+  rev?: string;
 }
 
 // JSON.stringify never emits a raw newline, so one data: line per frame is always well formed.
@@ -66,7 +68,12 @@ export class Stream {
     const state = client.pending;
     if (!state) return;
     delete client.pending;
-    this.write(client, frame("state", state));
+    // The transcript is most of a state's bytes and rarely what changed: a client that already
+    // holds this revision is sent the state without it.
+    const same = client.rev === state.transcriptRev;
+    client.rev = state.transcriptRev;
+    const { transcript, ...rest } = state;
+    this.write(client, frame("state", same ? rest : { ...rest, transcript }));
   }
   private write(client: Client, chunk: string): boolean {
     if (client.res.write(chunk)) return true;
