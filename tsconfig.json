@@ -7,8 +7,10 @@
       "@webilot/domain": ["./packages/domain/src/index.ts"],
       "@webilot/core": ["./packages/core/src/index.ts"],
       "@webilot/infra": ["./packages/infra/src/index.ts"],
-      "@webilot/tui": ["./packages/tui/src/index.ts"],
-      "@webilot/server": ["./packages/server/src/index.ts"]
+      "@webilot/app": ["./packages/app/src/index.ts"],
+      "@webilot/app/contract": ["./packages/app/src/contract.ts"],
+      "@webilot/host": ["./packages/host/src/index.ts"],
+      "@webilot/host/discovery": ["./packages/host/src/discovery.ts"]
     },
     "strict": true,
     "noUncheckedIndexedAccess": true,

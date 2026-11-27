@@ -7,7 +7,7 @@ import {
   turnFacts,
   turnIds,
   type TranscriptSources,
-} from "../transcript.js";
+} from "../packages/app/src/transcript.js";
 
 const DIFF = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
 
@@ -145,11 +145,40 @@ test("every pending ask keeps a real affordance, and grant-all counts only file 
     ["0001/response.json", asksResponse],
   ]);
   const ledger = [
-    { id: "0001.0.0", turnId: "0001", kind: "file", display: "b.txt", reason: "need b", status: "pending" },
-    { id: "0001.0.1", turnId: "0001", kind: "file", display: "c.txt", reason: "need c", status: "granted" },
+    {
+      id: "0001.0.0",
+      turnId: "0001",
+      kind: "file",
+      display: "b.txt",
+      reason: "need b",
+      status: "pending",
+    },
+    {
+      id: "0001.0.1",
+      turnId: "0001",
+      kind: "file",
+      display: "c.txt",
+      reason: "need c",
+      status: "granted",
+    },
     // Hits live on the entry itself: the engine persists what the operator's search returned.
-    { id: "0001.0.2", turnId: "0001", kind: "search", display: 'search "needle"', reason: "find it", status: "pending", hits: [{ path: "a.txt", line: 2, excerpt: "needle here" }] },
-    { id: "0001.1.0", turnId: "0001", kind: "command", display: '["git","status"]', reason: "inspect", status: "pending" },
+    {
+      id: "0001.0.2",
+      turnId: "0001",
+      kind: "search",
+      display: 'search "needle"',
+      reason: "find it",
+      status: "pending",
+      hits: [{ path: "a.txt", line: 2, excerpt: "needle here" }],
+    },
+    {
+      id: "0001.1.0",
+      turnId: "0001",
+      kind: "command",
+      display: '["git","status"]',
+      reason: "inspect",
+      status: "pending",
+    },
   ];
   const sources: TranscriptSources = {
     events: [
@@ -167,10 +196,7 @@ test("every pending ask keeps a real affordance, and grant-all counts only file 
   const views = await buildTranscript(sources);
   const [contextCard, commandCard] = views[0]!.model!.actions;
   const [fileAsk, grantedAsk, searchAsk] = contextCard!.asks;
-  assert.deepEqual(
-    [fileAsk!.canGrant, fileAsk!.canSearch, fileAsk!.canDeny],
-    [true, false, true],
-  );
+  assert.deepEqual([fileAsk!.canGrant, fileAsk!.canSearch, fileAsk!.canDeny], [true, false, true]);
   // A resolved ask offers nothing further.
   assert.deepEqual(
     [grantedAsk!.canGrant, grantedAsk!.canSearch, grantedAsk!.canDeny],

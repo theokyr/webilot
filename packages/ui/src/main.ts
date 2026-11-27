@@ -1,6 +1,7 @@
 /**
- * The sidebar chat. One transcript, one composer, and nothing that decides anything: every
- * gesture posts a command to the extension host, and everything shown arrives in a ChatState.
+ * The chat. One transcript, one composer, and nothing that decides anything: every gesture is a
+ * command to the host, and everything shown arrives in a ChatState. The same bundle runs in the
+ * browser console and in the VS Code webview; only the platform underneath differs.
  *
  * Model-authored strings arrive flagged `untrusted` and are rendered through textContent, as
  * text, always — this file never assigns innerHTML.
@@ -9,67 +10,166 @@ import type {
   ActionCardView,
   ActionRowView,
   ChatState,
-  HostMessage,
+  ClientCommand,
   ModelTurnView,
+  Notice,
   OperatorTurnView,
   TurnView,
-  WebviewCommand,
-} from "../protocol.js";
+} from "@webilot/app/contract";
+import { el, fill, type Child } from "./dom.js";
 import { renderMarkdown } from "./markdown.js";
+import {
+  chooseMany,
+  chooseOne,
+  chooseRefusal,
+  confirmModal,
+  openModal,
+  pickFiles,
+} from "./pickers.js";
+import { browserPlatform, vscodePlatform, type NativeAction } from "./platform.js";
 
-declare function acquireVsCodeApi(): {
-  postMessage(message: WebviewCommand): void;
-  getState(): { draft?: string; paste?: string } | undefined;
-  setState(state: { draft?: string; paste?: string }): void;
-};
+const inVscode = "acquireVsCodeApi" in window;
+const browser = inVscode ? undefined : browserPlatform();
+const platform = browser ?? vscodePlatform();
+if (browser) document.body.classList.add("browser");
 
-const vscode = acquireVsCodeApi();
-const post = (message: WebviewCommand): void => vscode.postMessage(message);
-
-/* ── tiny dom helper ─────────────────────────────────────────────────────────────────────── */
-
-type Child = Node | string | null | undefined | Child[];
-interface Attrs {
-  class?: string;
-  title?: string;
-  placeholder?: string;
-  rows?: number;
-  type?: string;
-  onClick?: (event: MouseEvent) => void;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs?: Attrs | null,
-  ...children: Child[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (attrs) {
-    if (attrs.class) node.className = attrs.class;
-    if (attrs.title) node.title = attrs.title;
-    if (attrs.placeholder && "placeholder" in node)
-      (node as HTMLTextAreaElement).placeholder = attrs.placeholder;
-    if (attrs.rows && node instanceof HTMLTextAreaElement) node.rows = attrs.rows;
-    if (attrs.type && node instanceof HTMLButtonElement)
-      node.type = attrs.type as "button" | "submit" | "reset";
-    if (attrs.onClick) node.addEventListener("click", attrs.onClick as EventListener);
+/**
+ * Sends one command and follows its answer: a confirmation is asked for and the command resent
+ * only on the operator's yes, copied bytes go to the clipboard, and an error is shown. Notices
+ * arrive on the state stream, so every attached client sees them.
+ */
+async function run(command: ClientCommand): Promise<void> {
+  let result;
+  try {
+    result = await platform.command(command);
+  } catch (cause) {
+    showNotice((cause as Error).message, "danger");
+    return;
   }
-  append(node, children);
-  return node;
+  if (result.copy !== undefined)
+    await platform
+      .writeClipboard(result.copy)
+      .catch(() =>
+        showNotice(
+          "The clipboard refused the write. Copy the message again from its card.",
+          "danger",
+        ),
+      );
+  if (!result.ok) {
+    if (!result.notice) showNotice(result.error, "danger");
+    return;
+  }
+  if (result.accepted) {
+    // The refusal case keeps the text: the turn stays open and a correction binds to it.
+    replyBox.value = "";
+    persist();
+    autosize(replyBox, 200);
+    mode = null;
+  }
+  if (result.confirm && (await confirmModal(result.confirm)))
+    await run({ ...command, confirmed: true } as ClientCommand);
 }
+const post = (command: ClientCommand): void => void run(command);
 
-function append(node: HTMLElement, children: Child[]): void {
-  for (const child of children) {
-    if (child === null || child === undefined) continue;
-    if (Array.isArray(child)) append(node, child);
-    else node.append(child);
+/** A gesture the platform may handle natively; otherwise the in-page picker runs. */
+async function gesture(action: NativeAction, argument?: string): Promise<void> {
+  if (platform.native(action, argument)) return;
+  if (!state?.session) return;
+  try {
+    switch (action) {
+      case "attachFiles": {
+        const attached = state.chips
+          .filter((chip) => chip.kind === "source")
+          .map((chip) => chip.value);
+        const paths = await pickFiles(platform, attached);
+        if (paths?.length) post({ type: "attach", paths });
+        return;
+      }
+      case "editSkills": {
+        const skills = await platform.query({ type: "skills" });
+        const names = await chooseMany(
+          "Skills packed into every message",
+          skills.available,
+          skills.selected,
+        );
+        if (names) post({ type: "setSkills", names });
+        return;
+      }
+      case "editTemplate": {
+        const id = await chooseOne(
+          "Answer style — packed verbatim into every message",
+          state.templates.map((entry) => ({
+            value: entry.id,
+            label: entry.id,
+            detail: entry.text,
+            current: entry.selected,
+          })),
+        );
+        if (id) post({ type: "setTemplate", id });
+        return;
+      }
+      case "pickSession": {
+        const sessions = await platform.query({ type: "sessions" });
+        const id = await chooseOne("Sessions for this repository", [
+          { value: "", label: "＋ New session", detail: "The current session stays on disk" },
+          ...sessions.map((session) => ({
+            value: session.id,
+            label: session.label,
+            detail: session.description,
+            current: session.current,
+          })),
+        ]);
+        if (id === "") post({ type: "newChat" });
+        else if (id) post({ type: "switchSession", id });
+        return;
+      }
+      case "pickRepository": {
+        if (!browser) return;
+        const repos = await browser.repos();
+        const id = await chooseOne("Repositories open on this host", [
+          ...repos.map((repo) => ({
+            value: repo.id,
+            label: repo.name,
+            detail: repo.root,
+            current: repo.id === browser.repo(),
+          })),
+          {
+            value: "+",
+            label: "＋ Open another repository…",
+            detail: "Any path inside a Git repository",
+          },
+        ]);
+        if (id === "+") {
+          const path = window.prompt("Path inside a Git repository");
+          if (path) browser.switchRepo((await browser.openRepo(path)).id);
+        } else if (id) browser.switchRepo(id);
+        return;
+      }
+      case "importSkill":
+      case "openDiff":
+        return;
+    }
+  } catch (cause) {
+    showNotice((cause as Error).message, "danger");
   }
 }
 
-const fill = (node: HTMLElement, ...children: Child[]): void => {
-  node.textContent = "";
-  append(node, children);
-};
+async function readClipboard(): Promise<void> {
+  try {
+    replyBox.value = await platform.readClipboard();
+  } catch {
+    showNotice("The clipboard could not be read here. Paste into the box instead.", "warn");
+    return;
+  }
+  persist();
+  autosize(replyBox, 200);
+  replyBox.focus();
+}
+
+async function deny(id: string): Promise<void> {
+  const reason = await chooseRefusal();
+  if (reason) post({ type: "denyAsk", id, reason });
+}
 
 const clock = (iso: string): string => {
   const date = new Date(iso);
@@ -105,14 +205,13 @@ let state: ChatState | null = null;
 let mode: "compose" | "reply" | null = null;
 let openCount = -1;
 let menuOpen = false;
-let notice: { text: string; tone: "ok" | "warn" | "danger" } | null = null;
+let notice: Notice | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
-const saved = vscode.getState();
+const saved = platform.load();
 
 /* ── skeleton: built once so the boxes never lose the caret to a repaint ─────────────────── */
 
-const app = document.getElementById("app")!;
 const headHost = el("div", { class: "head" });
 const flagsHost = el("div");
 const transcriptHost = el("div", { class: "transcript" });
@@ -121,7 +220,6 @@ const askbarHost = el("div");
 const composerHost = el("div", { class: "composer" });
 document.body.replaceChildren();
 document.body.append(headHost, flagsHost, transcriptHost, feedbackHost, askbarHost, composerHost);
-app.remove();
 
 const messageBox = el("textarea", {
   class: "mono",
@@ -137,7 +235,7 @@ const replyBox = el("textarea", {
 replyBox.value = saved?.paste ?? "";
 replyBox.spellcheck = false;
 
-const persist = (): void => vscode.setState({ draft: messageBox.value, paste: replyBox.value });
+const persist = (): void => platform.save({ draft: messageBox.value, paste: replyBox.value });
 
 function autosize(box: HTMLTextAreaElement, max: number): void {
   box.style.setProperty("height", "auto");
@@ -206,7 +304,7 @@ function renderHead(): void {
         class: "headbtn trunc",
         type: "button",
         title: "Switch or start a session",
-        onClick: () => post({ type: "pickSession" }),
+        onClick: () => void gesture("pickSession"),
       },
       el("div", { class: "title" }, "Webilot"),
       el(
@@ -225,7 +323,7 @@ function renderHead(): void {
             class: "pill pillbtn trunc",
             type: "button",
             title: `Anchored to ${state.repo.root}${state.repo.dirty ? " (uncommitted changes)" : ""} — click to switch repository`,
-            onClick: () => post({ type: "pickRepository" }),
+            onClick: () => void gesture("pickRepository"),
           },
           `${state.repo.name} · ${state.repo.branch}${state.repo.dirty ? " ·*" : ""}`,
         )
@@ -433,7 +531,7 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
                           {
                             class: "btn",
                             type: "button",
-                            onClick: () => post({ type: "denyAsk", id: ask.id }),
+                            onClick: () => void deny(ask.id),
                           },
                           "Deny…",
                         )
@@ -478,20 +576,22 @@ function actionCard(card: ActionCardView, turnId: string): HTMLElement {
                   {
                     class: "btn btn-primary",
                     type: "button",
-                    title: "Opens the full diff, then asks before touching the worktree",
+                    title: "Asks before touching the worktree; the diff below is what applies",
                     onClick: () => post({ type: "applyPatch" }),
                   },
                   "Review & apply",
                 ),
-                el(
-                  "button",
-                  {
-                    class: "btn",
-                    type: "button",
-                    onClick: () => post({ type: "openDiff", turnId }),
-                  },
-                  "Open diff",
-                ),
+                platform.lacks.has("openDiff")
+                  ? null
+                  : el(
+                      "button",
+                      {
+                        class: "btn",
+                        type: "button",
+                        onClick: () => void gesture("openDiff", turnId),
+                      },
+                      "Open diff",
+                    ),
               )
             : null,
         )
@@ -719,7 +819,11 @@ function renderAskbar(): void {
       el(
         "div",
         { class: "askbar-head" },
-        el("span", { class: "askbar-title" }, `The model asked for ${asks.length} thing${asks.length > 1 ? "s" : ""}`),
+        el(
+          "span",
+          { class: "askbar-title" },
+          `The model asked for ${asks.length} thing${asks.length > 1 ? "s" : ""}`,
+        ),
         el("span", { class: "spacer" }),
         grantable >= 2
           ? el(
@@ -750,7 +854,8 @@ function renderAskbar(): void {
                   {
                     class: "btn btn-primary btn-sm",
                     type: "button",
-                    title: "Attach this file to context. Attached context authorizes patches to it.",
+                    title:
+                      "Attach this file to context. Attached context authorizes patches to it.",
                     onClick: () => post({ type: "grantAsk", id: ask.id }),
                   },
                   "Grant",
@@ -775,7 +880,7 @@ function renderAskbar(): void {
                 class: "btn btn-sm",
                 type: "button",
                 title: "Refuse with a typed reason the model will see",
-                onClick: () => post({ type: "denyAsk", id: ask.id }),
+                onClick: () => void deny(ask.id),
               },
               "Deny…",
             ),
@@ -852,16 +957,6 @@ function menuItem(label: string, detail: string, run: () => void): HTMLElement {
 
 /* ── modals ──────────────────────────────────────────────────────────────────────────────── */
 
-function openModal(build: (close: () => void) => HTMLElement): void {
-  const overlay = el("div", { class: "overlay" });
-  const close = (): void => overlay.remove();
-  overlay.addEventListener("click", (event) => {
-    if (event.target === overlay) close();
-  });
-  overlay.append(build(close));
-  document.body.append(overlay);
-}
-
 function textModal(
   title: string,
   hint: string,
@@ -909,15 +1004,23 @@ function openMenu(): void {
     el(
       "div",
       { class: "menu" },
-      menuItem("Files and lines", "Attach source the model may read and patch", () =>
-        post({ type: "attachFiles" }),
+      menuItem(
+        "Files and lines",
+        "Attach source the model may read and patch",
+        () => void gesture("attachFiles"),
       ),
-      menuItem("Skills", `${skills} attached · repository instructions`, () =>
-        post({ type: "editSkills" }),
+      menuItem(
+        "Skills",
+        `${skills} attached · repository instructions`,
+        () => void gesture("editSkills"),
       ),
-      menuItem("Import a skill…", "Copy a SKILL.md from anywhere into this repository", () =>
-        post({ type: "importSkill" }),
-      ),
+      platform.lacks.has("importSkill")
+        ? null
+        : menuItem(
+            "Import a skill…",
+            "Copy a SKILL.md from anywhere into this repository",
+            () => void gesture("importSkill"),
+          ),
       menuItem("Acceptance criteria", `${state.criteria.length} listed`, () =>
         textModal(
           "Acceptance criteria",
@@ -946,7 +1049,12 @@ function openMenu(): void {
       menuItem(
         "Answer style",
         state.templates.find((entry) => entry.selected)?.id ?? "template",
-        () => post({ type: "editTemplate" }),
+        () => void gesture("editTemplate"),
+      ),
+      menuItem(
+        "Import Copilot Chat sessions",
+        "Convert GitHub Copilot chats for this repository",
+        () => post({ type: "importCopilotChat" }),
       ),
       el("div", { class: "menu-sep" }),
       state.handoffArmed
@@ -1059,7 +1167,7 @@ function renderComposer(): void {
         el("span", { class: "spacer" }),
         el(
           "button",
-          { class: "btn", type: "button", onClick: () => post({ type: "readClipboard" }) },
+          { class: "btn", type: "button", onClick: () => void readClipboard() },
           "⇤ Read clipboard",
         ),
         el("button", { class: "btn btn-primary", type: "button", onClick: accept }, "Accept reply"),
@@ -1143,39 +1251,21 @@ function render(): void {
   renderComposer();
 }
 
-window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
-  const message = event.data;
-  if (message.type === "clipboard") {
-    replyBox.value = message.text;
-    persist();
-    autosize(replyBox, 200);
-    replyBox.focus();
-    return;
-  }
-  if (message.type === "notice") {
-    showNotice(message.text, message.tone);
-    return;
-  }
-  if (message.type === "accepted") {
-    // The refusal case keeps the text: the turn stays open and a correction binds to it.
-    replyBox.value = "";
-    persist();
-    autosize(replyBox, 200);
-    mode = null;
-    return;
-  }
-  if (message.type !== "state") return;
-  if (state && message.version <= state.version) return;
-  state = message;
-  const open = state.openTurns.length;
-  if (open !== openCount) {
-    // A new message going out, or a reply landing, retires whichever side the operator forced.
-    openCount = open;
-    mode = null;
-  }
-  transcriptKey = "";
-  render();
-});
+platform.subscribe(
+  (next) => {
+    // A newer state wins; a state for another session (a switch) always replaces the old one.
+    if (state && next.version <= state.version && next.session?.id === state.session?.id) return;
+    state = next;
+    const open = state.openTurns.length;
+    if (open !== openCount) {
+      // A new message going out, or a reply landing, retires whichever side the operator forced.
+      openCount = open;
+      mode = null;
+    }
+    transcriptKey = "";
+    render();
+  },
+  (next) => showNotice(next.text, next.tone),
+);
 
 render();
-post({ type: "ready" });

@@ -8,6 +8,11 @@
     "declaration": true,
     "sourceMap": true
   },
-  "references": [{ "path": "../domain" }, { "path": "../core" }, { "path": "../infra" }],
+  "references": [
+    { "path": "../domain" },
+    { "path": "../core" },
+    { "path": "../infra" },
+    { "path": "../app" }
+  ],
   "include": ["src/**/*.ts"]
 }

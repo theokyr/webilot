@@ -14,12 +14,15 @@ const TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-/** The whole mount table: `/` → index.html, `/style.css` → style.css, `/app/*` → dist/*. */
+/** The whole mount table: `/` → index.html, and the bundle's own two files. Nothing else. */
+const MOUNTS: Record<string, string> = {
+  "/": "index.html",
+  "/ui.js": "ui.js",
+  "/ui.css": "ui.css",
+  "/ui.js.map": "ui.js.map",
+};
 function target(pathname: string): string | undefined {
-  if (pathname === "/") return "index.html";
-  if (pathname === "/style.css") return "style.css";
-  if (pathname.startsWith("/app/")) return `dist/${pathname.slice(5)}`;
-  return undefined;
+  return Object.hasOwn(MOUNTS, pathname) ? MOUNTS[pathname] : undefined;
 }
 
 /** Undefined means "nothing to serve here"; the caller turns that into 404. Never lists. */

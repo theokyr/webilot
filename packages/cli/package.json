@@ -8,7 +8,7 @@
   "dependencies": {
     "@webilot/core": "*",
     "@webilot/domain": "*",
-    "@webilot/infra": "*",
-    "@webilot/tui": "*"
+    "@webilot/host": "*",
+    "@webilot/infra": "*"
   }
 }

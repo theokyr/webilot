@@ -1,0 +1,8 @@
+{
+  "name": "@webilot/ui",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@webilot/app": "*"
+  }
+}

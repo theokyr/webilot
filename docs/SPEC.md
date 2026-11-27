@@ -600,10 +600,10 @@ The recovered specification referenced the following implementation responsibili
 | `packages/domain` | Strict protocol schemas and session types. |
 | `packages/core` | Pure rules, ports, protocol, policy, and application orchestration. |
 | `packages/infra` | Filesystem context/skills, durable sessions, Git, and editor adapters. |
-| `packages/tui` | Interactive rendering and command dispatch. |
-| `packages/cli` | Programmatic arguments and composition. |
-| `packages/server` | Loopback HTTP adapter, request guarding, and state snapshots. |
-| `packages/web` | Browser client for that adapter; no protocol, budget, or patch logic. |
+| `packages/app` | One chat per repository: engine and lock ownership, serialized commands, the client view model, and the client contract. |
+| `packages/host` | The one loopback HTTP process serving every repository's chat: request guarding, event streams, and discovery. |
+| `packages/ui` | The one chat UI for the browser and the VS Code webview; no protocol, budget, or patch logic. |
+| `packages/cli` | Starting the host and console, programmatic arguments, and composition. |
 
 Behavioral tests beside these modules are executable elaborations of this specification. Protocol, transport, patch-policy, session-shape, or operator-workflow changes require matching documentation and focused-test updates.
 

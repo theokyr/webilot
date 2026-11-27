@@ -10,21 +10,21 @@
   ],
   "bin": {
     "webilot": "packages/cli/dist/bin.js",
-    "webilot-web": "packages/server/dist/bin.js"
+    "webilot-host": "packages/host/dist/bin.js"
   },
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "dev": "tsx packages/cli/src/bin.ts",
-    "typecheck": "tsc -b packages/server && tsc --noEmit && tsc -p packages/web --noEmit && npm --workspace webilot-vscode run compile",
+    "typecheck": "tsc --noEmit && tsc -p packages/ui && npm --workspace webilot-vscode run compile",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build --silent && node --import tsx --test \"test/**/*.test.ts\"",
-    "build": "tsc -b packages/domain packages/core packages/infra packages/tui packages/cli packages/server && tsc -p packages/web",
-    "web": "node scripts/web.mjs",
-    "web:dev": "node scripts/web.mjs --watch",
+    "test": "npm run build --silent && node --conditions=source --import tsx --test \"test/**/*.test.ts\"",
+    "build": "tsc -b packages/domain packages/core packages/infra packages/app packages/host packages/cli && node scripts/build-ui.mjs",
+    "web": "npm run build --silent && node packages/cli/dist/bin.js",
+    "web:dev": "node scripts/build-ui.mjs --watch",
     "vsc:prepare": "npm install",
     "vsc:build": "npm --workspace webilot-vscode run build",
     "vsc:test": "npm --workspace webilot-vscode run test",
@@ -40,7 +40,8 @@
     "prettier": "^3.0.0",
     "tsx": "^4.20.0",
     "typescript": "5.9.3",
-    "typescript-eslint": "^8.0.0"
+    "typescript-eslint": "^8.0.0",
+    "esbuild": "^0.25.0"
   },
   "license": "MIT"
 }

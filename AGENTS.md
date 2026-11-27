@@ -1,6 +1,6 @@
 # Agent Guide
 
-Webilot is a local-first TypeScript application with a terminal, an editor, and a loopback web adapter over one engine. Treat the browser chat as untrusted transport and the local harness as the authority for repository context, session identity, validation, persistence, and side effects.
+Webilot is a local-first TypeScript application: one engine, one client-facing app layer, one loopback host that owns every session, and one chat UI rendered in the browser and in VS Code. Treat the browser chat as untrusted transport and the local harness as the authority for repository context, session identity, validation, persistence, and side effects.
 
 ## Required Invariants
 
@@ -20,6 +20,7 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 - Refuse at the boundary that refused, with an enumerated code, the locally derived facts, and a suggestion only where one is derivable from what the harness already holds. Never rebuild a stage or a cause by matching prose, and never let a suggestion authorize anything.
 - Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression.
 - Do not restore, reset, or stash an operator's dirty worktree.
+- Only the host process (or a programmatic CLI run) opens engines and holds session locks; clients attach to the host and never lock.
 - Keep session storage out of the repository. Sessions live under `${WEBILOT_HOME:-~/.webilot}/projects/<slug>/sessions/`, the slug is a readable name rather than an identity, and a session belongs to a repository only when its own persisted `repositoryRoot` says so.
 - Offering stale-lock recovery is allowed; stealing a lock is not. An unlock must refuse a lock the acting process holds, must alter nothing but the lock, and must report what is actually known about the owner without turning an unanswerable liveness question into reassurance.
 
@@ -28,10 +29,11 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 - `domain` defines schemas and state types and performs no I/O.
 - `core` owns deterministic context assembly, budgeting, protocol parsing, patch policy, and orchestration through ports.
 - `infra` implements filesystem, Git, clipboard, process, and editor adapters.
-- `ui` parses commands, invokes the application service, and renders state; it contains no patch-policy logic.
-- `cli` is the composition root.
-- `server` exposes the engine over loopback HTTP; it imports no policy module and re-derives no protocol decision.
-- `web` is a dependency-free browser client that imports only types and renders model text as text.
+- `app` owns one `ChatService` per repository (engine, session lock, serialized commands, the `ChatState` projection) and the client contract; gestures that disclose or mutate return a `confirm` before acting.
+- `host` serves `app` over loopback HTTP and SSE to every client; it imports no policy module and re-derives no protocol decision.
+- `ui` is the one dependency-free chat bundle; it imports only `@webilot/app/contract` types and renders model text as text.
+- `cli` starts or attaches the host, or builds a request programmatically.
+- `extensions/visual-studio-code` is a host client: no engine, no session, no lock.
 
 Keep dependency direction inward. Browser automation is outside the version 1 boundary and must not weaken framing, validation, identity binding, evidence retention, or patch policy if added later.
 

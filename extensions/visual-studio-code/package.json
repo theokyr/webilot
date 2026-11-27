@@ -2,7 +2,7 @@
   "name": "webilot-vscode",
   "displayName": "Webilot",
   "description": "A local-first coding agent chat sidebar for the Webilot harness.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "webilot",
   "license": "MIT",
   "type": "module",
@@ -13,19 +13,13 @@
     "Other"
   ],
   "activationEvents": [
-    "onView:webilot.sidebar",
-    "onCommand:webilot.open",
-    "onCommand:webilot.addLinesToContext",
-    "onCommand:webilot.addToContext",
-    "onCommand:webilot.attachSkill",
-    "onCommand:webilot.pickSkills",
-    "onCommand:webilot.importSkill",
-    "onCommand:webilot.importCopilotChat"
+    "onStartupFinished"
   ],
   "main": "./out/extension.cjs",
   "files": [
     "out/extension.cjs",
-    "out/webview.js",
+    "out/host.cjs",
+    "out/ui/**",
     "media/webilot.svg",
     "README.md"
   ],
@@ -83,6 +77,12 @@
         "command": "webilot.importCopilotChat",
         "title": "Import GitHub Copilot Chat Sessions",
         "category": "Webilot"
+      },
+      {
+        "command": "webilot.openInBrowser",
+        "title": "Open Chat in Browser",
+        "category": "Webilot",
+        "icon": "$(globe)"
       }
     ],
     "viewsContainers": {
@@ -147,6 +147,11 @@
           "when": "view == webilot.sidebar"
         },
         {
+          "command": "webilot.openInBrowser",
+          "group": "navigation@3",
+          "when": "view == webilot.sidebar"
+        },
+        {
           "command": "webilot.pickRepository",
           "group": "webilot@1",
           "when": "view == webilot.sidebar"
@@ -168,15 +173,15 @@
   "scripts": {
     "clean": "node ./scripts/clean.mjs",
     "compile": "tsc -p ./tsconfig.json",
-    "bundle": "esbuild src/extension.ts --bundle --platform=node --format=cjs --conditions=source --external:vscode --outfile=out/extension.cjs && esbuild src/webview/main.ts --bundle --format=iife --conditions=source --outfile=out/webview.js",
+    "bundle": "node ./scripts/bundle.mjs",
     "build": "npm run clean && npm run compile && npm run bundle",
     "test": "node --conditions=source --import tsx --test \"src/test/*.test.ts\"",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --out webilot-vscode.vsix",
     "check": "npm run test && npm run package"
   },
   "dependencies": {
-    "@webilot/core": "*",
-    "@webilot/infra": "*"
+    "@webilot/app": "*",
+    "@webilot/host": "*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

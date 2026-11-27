@@ -8,6 +8,6 @@
     "declaration": true,
     "sourceMap": true
   },
-  "references": [{ "path": "../core" }, { "path": "../infra" }, { "path": "../tui" }],
+  "references": [{ "path": "../core" }, { "path": "../infra" }, { "path": "../host" }],
   "include": ["src/**/*.ts"]
 }

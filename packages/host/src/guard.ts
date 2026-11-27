@@ -100,7 +100,7 @@ export function guard(req: IncomingMessage, url: URL, options: GuardOptions): Re
   // EventSource cannot set a header either, so the stream — and only the stream — accepts the
   // token in the query. Everywhere else it stays out of Referer, proxy logs, and history.
   const supplied =
-    url.pathname === "/api/events" && method === "GET"
+    /^\/api\/r\/[^/]+\/events$/.test(url.pathname) && method === "GET"
       ? (url.searchParams.get("t") ?? bearer(req.headers.authorization))
       : bearer(req.headers.authorization);
   if (!supplied || !same(supplied, options.token))

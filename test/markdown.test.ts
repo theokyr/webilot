@@ -10,7 +10,10 @@ class FakeNode {
   children: FakeNode[] = [];
   className = "";
   private text = "";
-  constructor(readonly tag: string, text = "") {
+  constructor(
+    readonly tag: string,
+    text = "",
+  ) {
     this.text = text;
   }
   set textContent(value: string) {
@@ -37,7 +40,7 @@ class FakeNode {
   createDocumentFragment: () => new FakeNode("#fragment"),
 };
 
-const { renderMarkdown } = await import("../webview/markdown.js");
+const { renderMarkdown } = await import("../packages/ui/src/markdown.js");
 
 /** `<tag.class>children</tag>` for structure assertions; text nodes print bare. */
 function show(node: FakeNode): string {
@@ -58,7 +61,7 @@ test("prose renders paragraphs with bold, italic, and inline code", () => {
 
 test("a fenced block keeps its body literal, including markup and markdown", () => {
   assert.equal(
-    render("```ts\nconst a = \"<img src=x>\";\n**not bold**\n```"),
+    render('```ts\nconst a = "<img src=x>";\n**not bold**\n```'),
     '<pre.md-pre><code>const a = "<img src=x>";\n**not bold**</code></pre>',
   );
 });

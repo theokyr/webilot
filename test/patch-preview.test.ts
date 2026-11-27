@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { previewPatch } from "../patch-preview.js";
+import { previewPatch } from "../packages/app/src/patch-preview.js";
 
 test("previewPatch renders modification, creation, and deletion without touching the worktree", async () => {
   const root = await mkdtemp(join(tmpdir(), "webilot-preview-test-"));

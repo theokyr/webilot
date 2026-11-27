@@ -1,0 +1,290 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHost, type Host } from "../packages/host/src/server.js";
+import { parseArguments } from "../packages/host/src/bin.js";
+import { parseArguments as parseCli } from "../packages/cli/src/bin.js";
+import type { ChatState, CommandResult } from "../packages/app/src/contract.js";
+
+// The command allowlist is read from the user configuration directory. Pointing at an absent
+// one keeps a developer's real allowlist out of what these tests observe.
+process.env.XDG_CONFIG_HOME = join(tmpdir(), "webilot-absent-config");
+
+const TOKEN = "t".repeat(43);
+
+async function repository(files: Record<string, string> = { "a.txt": "old\n" }): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "webilot-host-"));
+  const git = (...args: string[]): void => {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Test");
+  for (const [name, content] of Object.entries(files)) {
+    await mkdir(join(root, name, ".."), { recursive: true });
+    await writeFile(join(root, name), content);
+  }
+  git("add", "-A");
+  git("commit", "-qm", "initial");
+  return root;
+}
+
+/** A hand-written request, because fetch silently replaces any Host header it is given. */
+function raw(port: number, lines: string[]): Promise<string> {
+  return new Promise((settle, reject) => {
+    const socket = connect(port, "127.0.0.1", () => {
+      socket.end(`${[...lines, "connection: close", "", ""].join("\r\n")}`);
+    });
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => (text += chunk));
+    socket.on("end", () => settle(text));
+    socket.on("error", reject);
+  });
+}
+
+interface Client {
+  open(path: string): Promise<{ id: string; root: string; name: string }>;
+  command(repo: string, command: unknown): Promise<CommandResult>;
+  query<T>(repo: string, query: unknown): Promise<T>;
+  state(repo: string): Promise<ChatState>;
+}
+
+function client(host: Host): Client {
+  const origin = `http://127.0.0.1:${host.port}`;
+  const post = async (path: string, body: unknown): Promise<unknown> => {
+    const response = await fetch(`${origin}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const value = (await response.json()) as unknown;
+    assert.equal(response.status, 200, JSON.stringify(value));
+    return value;
+  };
+  return {
+    open: (path) => post("/api/repos/open", { path }) as never,
+    command: (repo, command) => post(`/api/r/${repo}/command`, { command }) as never,
+    query: (repo, query) => post(`/api/r/${repo}/query`, { query }) as never,
+    state: async (repo) =>
+      (await (
+        await fetch(`${origin}/api/r/${repo}/state`, {
+          headers: { authorization: `Bearer ${TOKEN}` },
+        })
+      ).json()) as ChatState,
+  };
+}
+
+async function withHost(run: (host: Host, home: string) => Promise<void>): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), "webilot-host-home-"));
+  const host = await createHost({ token: TOKEN, home });
+  try {
+    await run(host, home);
+  } finally {
+    await host.close("the test finished");
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+test("the guard admits only a same-origin loopback request carrying the token", async () => {
+  await withHost(async (host) => {
+    const origin = `http://127.0.0.1:${host.port}`;
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    const status = async (headers: Record<string, string>): Promise<number> =>
+      (await fetch(`${origin}/api/repos/open`, { method: "POST", headers, body: "{}" })).status;
+    assert.equal((await fetch(`${origin}/api/repos`)).status, 401);
+    const wrong = { authorization: `Bearer ${"x".repeat(TOKEN.length)}` };
+    assert.equal((await fetch(`${origin}/api/repos`, { headers: wrong })).status, 401);
+    assert.equal(
+      await status({ ...auth, origin: "http://evil.com", "content-type": "application/json" }),
+      403,
+    );
+    assert.equal(await status({ ...auth, origin, "content-type": "text/plain" }), 415);
+    const rebound = await raw(host.port, [
+      "GET /api/repos HTTP/1.1",
+      "host: evil.com",
+      `authorization: Bearer ${TOKEN}`,
+    ]);
+    assert.match(rebound, /^HTTP\/1\.1 403 /);
+    assert.equal((await fetch(`${origin}/api/repos`, { headers: auth })).status, 200);
+    // The page and bundle are inert and served without a token; nothing else is.
+    const page = await fetch(`${origin}/`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+    assert.equal((await fetch(`${origin}/package.json`)).status, 404);
+  });
+});
+
+test("one host serves several repositories, and a path anywhere inside one resolves to it", async () => {
+  const first = await repository({ "src/a.ts": "a\n" });
+  const second = await repository();
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const one = await api.open(first);
+      // A nested directory and a symlinked path name the same repository, not a new one.
+      const alias = `${first}-link`;
+      await symlink(first, alias);
+      try {
+        assert.equal((await api.open(join(first, "src"))).id, one.id);
+        assert.equal((await api.open(join(alias, "src", "a.ts"))).id, one.id);
+      } finally {
+        await rm(alias, { force: true });
+      }
+      const two = await api.open(second);
+      assert.notEqual(one.id, two.id);
+      const states = await Promise.all([api.state(one.id), api.state(two.id)]);
+      assert.deepEqual(
+        states.map((state) => state.connected),
+        [true, true],
+      );
+      assert.equal(states[0].repo?.name, one.name);
+    });
+  } finally {
+    await rm(first, { recursive: true, force: true });
+    await rm(second, { recursive: true, force: true });
+  }
+});
+
+test("sending asks first, copies only on confirmation, and every client sees the same session", async () => {
+  const root = await repository();
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      // An absolute path from an editor resolves against the canonical root.
+      const attached = await api.command(id, { type: "attach", paths: [join(root, "a.txt")] });
+      assert.equal(attached.ok, true);
+      const asked = await api.command(id, { type: "send", text: "Change old to new" });
+      assert.ok(asked.ok && asked.confirm, "a send asks before anything is built");
+      assert.equal(asked.copy, undefined);
+      assert.equal((await api.state(id)).openTurns.length, 0);
+      const sent = await api.command(id, { type: "send", text: "", confirmed: true });
+      assert.ok(sent.ok && sent.copy);
+      const request = JSON.parse(sent.copy) as { turnId: string; sessionId: string };
+      // A second client of the same repository is on the same session, with the same open turn.
+      const other = client(host);
+      const seen = await other.state(id);
+      assert.equal(seen.session?.id, request.sessionId);
+      assert.deepEqual(
+        seen.openTurns.map((turn) => turn.turnId),
+        [request.turnId],
+      );
+      // An edit reply, without the digest, binds and yields a reviewed patch.
+      const accepted = await other.command(id, {
+        type: "accept",
+        raw: JSON.stringify({
+          protocol: "webilot/1",
+          kind: "response",
+          turnId: request.turnId,
+          status: "complete",
+          summary: "s",
+          actions: [
+            { type: "edit", path: "a.txt", summary: "s", edits: [{ find: "old", replace: "new" }] },
+          ],
+          continuation: null,
+        }),
+      });
+      assert.ok(accepted.ok && accepted.accepted, JSON.stringify(accepted));
+      const files = await api.query<{ path: string; before: string; after: string }[]>(id, {
+        type: "patchFiles",
+      });
+      assert.deepEqual(files, [{ path: "a.txt", before: "old\n", after: "new\n" }]);
+      const apply = await api.command(id, { type: "applyPatch" });
+      assert.ok(apply.ok && apply.confirm);
+      assert.equal(await readFile(join(root, "a.txt"), "utf8"), "old\n");
+      assert.equal((await api.command(id, { type: "applyPatch", confirmed: true })).ok, true);
+      assert.equal(await readFile(join(root, "a.txt"), "utf8"), "new\n");
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a repository's latest session is resumed rather than a new one created", async () => {
+  const root = await repository();
+  const home = await mkdtemp(join(tmpdir(), "webilot-host-home-"));
+  try {
+    let session: string | undefined;
+    for (let round = 0; round < 2; round++) {
+      const host = await createHost({ token: TOKEN, home });
+      try {
+        const api = client(host);
+        const { id } = await api.open(root);
+        const state = await api.state(id);
+        if (round === 0) {
+          session = state.session?.id;
+          await api.command(id, { type: "send", text: "remember me" });
+        } else {
+          assert.equal(state.session?.id, session);
+          assert.equal(state.task, "remember me");
+        }
+      } finally {
+        // Closing releases the lock, so the next host can take the session.
+        await host.close("round over");
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("file search is ranked, counted, and bounded; the tree browses one directory", async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 3000; i++) files[`pkg${i % 30}/module${i}.ts`] = "x\n";
+  files["packages/server/src/api.ts"] = "x\n";
+  const root = await repository(files);
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const found = await api.query<{
+        items: { path: string }[];
+        total: number;
+        truncated: boolean;
+      }>(id, { type: "files", query: "srvapi", limit: 5 });
+      assert.equal(found.items[0]?.path, "packages/server/src/api.ts");
+      const many = await api.query<{ items: unknown[]; total: number; truncated: boolean }>(id, {
+        type: "files",
+        query: "module",
+        limit: 50,
+      });
+      assert.equal(many.items.length, 50);
+      assert.equal(many.total, 3000);
+      assert.equal(many.truncated, true);
+      const tree = await api.query<{ dirs: string[]; files: string[] }>(id, {
+        type: "tree",
+        dir: "",
+      });
+      assert.equal(tree.dirs.length, 31);
+      assert.deepEqual(tree.files, []);
+      // Unknown query fields are refused at the boundary, as everywhere else.
+      const origin = `http://127.0.0.1:${host.port}`;
+      const bad = await fetch(`${origin}/api/r/${id}/query`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ query: { type: "files", query: "x", regex: true } }),
+      });
+      assert.equal(bad.status, 400);
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("host and CLI arguments parse, and nonsense is refused", () => {
+  assert.deepEqual(parseArguments(["--port", "0", "--idle-minutes", "5"]), {
+    port: 0,
+    idleMinutes: 5,
+    skillRoots: [],
+  });
+  assert.throws(() => parseArguments(["--port", "-1"]), /whole number/);
+  assert.equal(parseCli(["--no-open"]).open, false);
+  assert.equal(parseCli([]).repository, process.cwd());
+});

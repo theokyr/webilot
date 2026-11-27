@@ -1,24 +1,22 @@
 import type { ServerResponse } from "node:http";
-import type { SessionEvent, Snapshot, StreamEventName } from "./contract.js";
+import type { ChatState, Notice } from "@webilot/app/contract";
 import { SECURITY_HEADERS } from "./guard.js";
 
-const RING = 256;
 const HEARTBEAT_MS = 15000;
 
 interface Client {
   res: ServerResponse;
-  /** At most one snapshot is ever in flight; a superseded one is simply dropped. */
-  pending?: Snapshot;
-  queue: SessionEvent[];
-  /** The reason to send, or undefined when this client is in step. */
-  desynced?: string;
+  /** At most one state is ever queued; a superseded one is simply dropped. */
+  pending?: ChatState;
+  notices: Notice[];
   writable: boolean;
 }
 
 // JSON.stringify never emits a raw newline, so one data: line per frame is always well formed.
-const frame = (name: StreamEventName, data: unknown, id?: number): string =>
-  `${id === undefined ? "" : `id: ${id}\n`}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+const frame = (name: string, data: unknown): string =>
+  `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 
+/** Server-sent events for one repository's chat: the latest state, and notices in order. */
 export class Stream {
   private readonly clients = new Set<Client>();
   private readonly heartbeat: NodeJS.Timeout;
@@ -28,12 +26,10 @@ export class Stream {
     }, HEARTBEAT_MS);
     this.heartbeat.unref();
   }
-  /**
-   * `behind` is set when the client reconnected with a Last-Event-ID older than the current
-   * revision. Per-event replay from a revision is not possible — a revision counts mutations,
-   * not events — so the honest answer is desync and let the client refetch.
-   */
-  add(res: ServerResponse, snapshot: Snapshot, behind: boolean): void {
+  get size(): number {
+    return this.clients.size;
+  }
+  add(res: ServerResponse, state: ChatState, onClose: () => void): void {
     res.socket?.setNoDelay(true);
     res.setTimeout(0);
     res.writeHead(200, {
@@ -43,57 +39,34 @@ export class Stream {
       "x-accel-buffering": "no",
       ...SECURITY_HEADERS,
     });
-    const client: Client = {
-      res,
-      queue: [],
-      writable: true,
-      pending: snapshot,
-      ...(behind ? { desynced: "this client reconnected behind the current revision" } : {}),
-    };
+    const client: Client = { res, notices: [], writable: true, pending: state };
     this.clients.add(client);
-    res.on("close", () => this.clients.delete(client));
+    res.on("close", () => {
+      this.clients.delete(client);
+      onClose();
+    });
     this.flush(client);
   }
-  broadcast(snapshot: Snapshot): void {
+  state(state: ChatState): void {
     for (const client of this.clients) {
-      client.pending = snapshot;
+      client.pending = state;
       this.flush(client);
     }
   }
-  publish(event: SessionEvent): void {
+  notice(notice: Notice): void {
     for (const client of this.clients) {
-      client.queue.push(event);
-      // Events are never dropped silently. Past the ring the backlog is discarded whole and
-      // the client is told to refetch the verified log instead of receiving a gap.
-      if (client.queue.length > RING) {
-        client.queue.length = 0;
-        client.desynced = `more than ${RING} events were queued for this client`;
-      }
-      this.flush(client);
-    }
-  }
-  desync(reason: string): void {
-    for (const client of this.clients) {
-      client.queue.length = 0;
-      client.desynced = reason;
+      client.notices.push(notice);
       this.flush(client);
     }
   }
   private flush(client: Client): void {
     if (!client.writable) return;
-    const reason = client.desynced;
-    if (reason !== undefined) {
-      delete client.desynced;
-      if (!this.write(client, frame("desync", { reason }))) return;
-    }
-    while (client.queue.length) {
-      const event = client.queue.shift()!;
-      if (!this.write(client, frame("event", event))) return;
-    }
-    const snapshot = client.pending;
-    if (!snapshot) return;
+    while (client.notices.length)
+      if (!this.write(client, frame("notice", client.notices.shift()))) return;
+    const state = client.pending;
+    if (!state) return;
     delete client.pending;
-    this.write(client, frame("snapshot", snapshot, snapshot.rev));
+    this.write(client, frame("state", state));
   }
   private write(client: Client, chunk: string): boolean {
     if (client.res.write(chunk)) return true;

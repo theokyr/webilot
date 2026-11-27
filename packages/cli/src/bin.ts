@@ -14,7 +14,8 @@ import {
 } from "@webilot/core";
 import type { TemplateId } from "@webilot/domain";
 import { createWebilot, inspectRepository } from "@webilot/infra";
-import { runUi } from "@webilot/tui";
+import { call, consoleUrl, ensureHost, HOST_PROTOCOL } from "@webilot/host";
+import { spawn } from "node:child_process";
 
 interface Arguments {
   repository: string;
@@ -29,18 +30,21 @@ interface Arguments {
   acceptanceCriteria: string[];
   allowCommands: boolean;
   maxOutputTokens?: number;
+  open: boolean;
 }
 
 const usage = `Usage:
-  webilot [repository] [--resume <name-or-id>] [--allow-commands]
-    [--max-output-tokens <n>]
+  webilot [repository] [--resume <name-or-id>] [--no-open]
   webilot [repository] --task <text> [--session <name>] [--template <id>]
     [--context <path[:range],...>] [--skill-files <directory,...>]
     [--skills <name,...>] [--acceptance-criteria <criterion,...>]
     [--response <file|->] [--max-output-tokens <n>]
 
-The repository defaults to the current working directory. Every invocation creates a fresh session unless --resume names an existing one; a session is
-never resumed implicitly. With --task, the request is written to stdout. Use --response - to
+The repository defaults to the current working directory. Without --task, Webilot starts (or
+reuses) its background host, opens the repository's chat — resuming its latest session, or the
+one --resume names — and opens the browser console; VS Code windows attach to the same host.
+With --task, a fresh session is created unless --resume names one, and the request is written to
+stdout. Use --response - to
 keep the process open, read a response from stdin, and validate it. --allow-commands offers
 the user-configured allowlist and nothing else; every invocation still needs its own approval.
 --max-output-tokens (default 16000) is the response budget stated in the request; a longer
@@ -64,6 +68,7 @@ export function parseArguments(argv: string[]): Arguments {
     skillRoots: [],
     acceptanceCriteria: [],
     allowCommands: false,
+    open: true,
   };
   const take = (flag: string): string => {
     const value = argv.shift();
@@ -94,6 +99,7 @@ export function parseArguments(argv: string[]): Arguments {
         throw new Error(`--max-output-tokens must be a positive whole number\n${usage}`);
       parsed.maxOutputTokens = budget;
     } else if (flag === "--allow-commands") parsed.allowCommands = true;
+    else if (flag === "--no-open") parsed.open = false;
     else if (flag === "--help" || flag === "-h") throw new Error(usage);
     else throw new Error(`Unknown option: ${flag}\n${usage}`);
   }
@@ -139,13 +145,55 @@ export interface MainStreams {
   stderr: NodeJS.WritableStream;
 }
 
+function openBrowser(url: string): void {
+  const [program, ...rest] =
+    process.platform === "darwin"
+      ? ["open"]
+      : process.platform === "win32"
+        ? ["cmd", "/c", "start", ""]
+        : ["xdg-open"];
+  try {
+    const child = spawn(program!, [...rest, url], { detached: true, stdio: "ignore" });
+    child.on("error", () => undefined);
+    child.unref();
+  } catch {
+    /* the URL is already on stdout */
+  }
+}
+
+/** The interactive path: attach this repository to the shared host and open its console. */
+async function openConsole(args: Arguments, streams: MainStreams): Promise<void> {
+  const record = await ensureHost({
+    protocol: HOST_PROTOCOL,
+    command: [process.execPath, fileURLToPath(new URL("../../host/dist/bin.js", import.meta.url))],
+  });
+  const opened = await call(record, "POST", "/api/repos/open", { path: resolve(args.repository) });
+  if (opened.status !== 200)
+    throw new Error((JSON.parse(opened.body) as { message?: string }).message ?? opened.body);
+  const repo = JSON.parse(opened.body) as { id: string; name: string };
+  if (args.resume) {
+    const switched = await call(record, "POST", `/api/r/${repo.id}/command`, {
+      command: { type: "switchSession", id: args.resume },
+    });
+    const result = JSON.parse(switched.body) as { ok: boolean; error?: string; message?: string };
+    if (!result.ok) throw new Error(result.error ?? result.message ?? "Could not resume");
+  }
+  const url = consoleUrl(`http://127.0.0.1:${record.port}/`, record.token, repo.id);
+  await write(streams.stdout, `webilot ${repo.name}: ${url}\n`);
+  if (args.open) openBrowser(url);
+}
+
 export async function main(
   argv = process.argv.slice(2),
   streams: MainStreams = { stdout: process.stdout, stderr: process.stderr },
 ): Promise<void> {
   const args = parseArguments([...argv]);
+  if (!args.task) {
+    if (args.context.length || args.skills.length || args.response || args.template)
+      throw new Error("--task is required when using programmatic options");
+    return openConsole(args, streams);
+  }
   const engine = await createWebilot(args.repository, {
-    // Nothing is created or locked until the session this invocation asked for is named.
     open: false,
     skillRoots: args.skillRoots,
     allowCommands: args.allowCommands,
@@ -160,12 +208,6 @@ export async function main(
   process.once("SIGINT", () => process.exit(130));
   process.once("SIGTERM", () => process.exit(143));
   try {
-    if (!args.task) {
-      if (args.context.length || args.skills.length || args.response || args.template)
-        throw new Error("--task is required when using programmatic options");
-      await runUi(engine);
-      return;
-    }
     await engine.setTask(args.task);
     if (args.template) await engine.setTemplate(args.template);
     if (args.acceptanceCriteria.length) await engine.setCriteria(args.acceptanceCriteria);

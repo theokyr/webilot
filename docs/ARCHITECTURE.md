@@ -43,13 +43,13 @@ flowchart LR
 - `packages/domain`: strict Zod schemas and state types. No I/O.
 - `packages/core`: deterministic context rules, budgets, protocol and patch policy, plus the UI-independent application engine expressed through ports. Chat migration lives here as the harness-neutral half: a `ChatMigrationSource` port, conversion of a neutral foreign-conversation model into digest-valid turn artifacts, and idempotent-by-provenance persistence through the session-store port.
 - `packages/infra`: filesystem context and skills, durable sessions, Git, process, and editor adapters, plus harness-specific chat-migration sources (currently GitHub Copilot Chat's VS Code storage). The Git adapter owns repository inventory and fixed-search filtering: it applies standard Git ignores and the mandatory `node_modules`/`bin`/`obj` directory exclusions before an adapter can render results. `createWebilot()` inspects the repository and, unless told not to, opens a session; a long-lived adapter passes `open: false` so that starting a process does not litter sessions.
-- `packages/tui`: interactive terminal adapter; it contains no patch policy.
-- `extensions/visual-studio-code`: editor adapter; it bundles and invokes the application service directly, while editor selection, clipboard, rendering, and explicit operator confirmation remain UI concerns.
-- `packages/cli`: composition and argument parsing for interactive and non-interactive use.
-- `packages/server`: loopback HTTP adapter over the same engine — guarding, routing, snapshots, and a server-sent event stream. It imports no patch policy, transport, budget, or canonicalization module, so no protocol decision can be re-derived there.
-- `packages/web`: the browser client the server serves. It has no dependencies, imports only types from the server's contract module, and renders every model-authored string as text.
+- `packages/app`: the client-facing application layer. `ChatService` owns one repository's engine — and therefore its session lock — runs commands one at a time, and projects the engine into one `ChatState` view model (transcript, action cards, pending asks, the harness-rendered diff). `Workspace` maps any path to its canonical repository and that repository's chat. `contract.ts` is the one client contract, types only: the `ChatState` clients render, the `ClientCommand`s they send, and read-only `ClientQuery`s such as ranked file search. Gestures that disclose bytes or touch the worktree answer with a `confirm` first and act only when resent confirmed.
+- `packages/host`: the one loopback HTTP process per user that serves every repository's chat to every client — guarding, routing, a server-sent event stream per repository, and `host.json` discovery. Clients never lock a session; two windows on one repository share one chat.
+- `packages/ui`: the one chat UI, a dependency-free bundle that imports only the app contract's types and renders every model-authored string as text. A `Platform` underneath is HTTP and SSE in the browser, or postMessage through the VS Code extension host.
+- `extensions/visual-studio-code`: a thin client of the host. It holds no engine, no session, and no lock — only what needs VS Code itself: native pickers, read-only diff editors, the clipboard, context-menu gestures, and which repository the window follows.
+- `packages/cli`: starts or attaches the host and opens the console, or, with `--task`, builds a request programmatically against the engine.
 
-Each is a TypeScript workspace package with an explicit public entry point. Dependencies point inward; core never imports infra, CLI, or TUI.
+Each is a TypeScript workspace package with an explicit public entry point. Dependencies point inward; core never imports infra, app, host, or a client.
 
 ## Session Storage
 

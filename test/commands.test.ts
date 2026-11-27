@@ -1,13 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseCommand } from "../packages/tui/src/commands.js";
 import { fixture, frame, reply } from "./helpers.js";
-test("command parser is deterministic", () => {
-  assert.deepEqual(parseCommand("hello world"), { command: "task", argument: "hello world" });
-  assert.deepEqual(parseCommand(" /ADD src/a.ts:1- "), { command: "add", argument: "src/a.ts:1-" });
-  assert.equal(parseCommand("  "), null);
-});
-
 test("command output packs once and retires after a built request carries it", async () => {
   const { engine } = await fixture();
   await engine.setTask("Investigate the worktree");

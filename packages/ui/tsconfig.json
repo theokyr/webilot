@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  // The root config excludes packages/ui so the Node-typed program skips it; an inherited exclude
+  // re-bases against this directory, so it is reset here.
+  "exclude": [],
+  "include": ["src/**/*.ts"]
+}

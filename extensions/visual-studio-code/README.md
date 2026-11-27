@@ -1,6 +1,6 @@
 # Webilot for Visual Studio Code / VSCodium
 
-Webilot adds a coding-agent **chat sidebar** to VS Code and VSCodium, mirroring the web console: a transcript of every message and reply, and one composer at the bottom. The extension embeds Webilot's application service, so the local harness remains the authority for sessions, evidence, protocol validation, and patch policy without terminal-command automation.
+Webilot adds a coding-agent **chat sidebar** to VS Code and VSCodium. It is the same chat UI as the browser console — the same bundle — attached to the same background Webilot host, so a browser tab and any number of editor windows can be on one session at once. The host remains the authority for sessions, evidence, protocol validation, and patch policy; the extension holds no engine, no session, and no lock.
 
 ## The chat
 
@@ -28,9 +28,9 @@ Repository skills live at `.github/skills/<name>/SKILL.md` and are packed as ins
 
 When a reply asks for more context, every pending ask carries a working affordance in its card — and, so nothing needs a transcript scroll, a popover above the composer lists every pending ask with the same buttons and one **Grant all N files** action. A file ask offers **Grant** — grant-all grants every pending file ask in one click when there are several. A search ask offers **Search repository**, which runs the fixed-string `git grep` locally and lists its hits both on the card and in the popover; the hit list persists on the session and travels with the next message as a coordinates-only evidence item (an empty result travels as an explicit no-match answer), and clicking a hit additionally grants that exact `path:line` coordinate as source. Every pending ask, command asks included, offers **Deny…** with a typed reason that is carried forward so the chat stops re-asking. Granted files travel with the next message you send.
 
-## Patches
+## Changes
 
-A reply carrying a patch shows a card with the harness's verified review beside the model's own summary. **Review & apply** and **Open diff** open a real VS Code diff per affected file — current worktree content against the patched result, computed by `git apply` in a disposable staging directory. The right side is read-only; no tab can become dirty and nothing touches the worktree until you confirm the modal, after which the engine applies the exact reviewed patch. Suggested commands stay inert in every configuration, and command asks state that the sidebar carries no execution authority; attach command output from the terminal or the web console.
+Models reply with `edit` actions — text to find and what to replace it with — and the harness locates each one and renders the diff itself, so a reply no longer fails on hunk counts or stale line numbers. A change to a file you did not attach is allowed but flagged on the card. A reply carrying changes shows a card with the harness's verified review beside the model's own summary. **Review & apply** and **Open diff** open a real VS Code diff per affected file — current worktree content against the patched result, computed by `git apply` in a disposable staging directory. The right side is read-only; no tab can become dirty and nothing touches the worktree until you confirm the modal, after which the engine applies the exact reviewed patch. Suggested commands stay inert in every configuration, and command asks state that the sidebar carries no execution authority; attach command output from the terminal or the web console.
 
 ## Where the chat lives
 
@@ -40,9 +40,9 @@ The view starts in the Activity Bar. To sit it opposite the explorer like Copilo
 
 ## Repositories and sessions
 
-The chat is **anchored to one repository**, and the anchor never moves by itself: focusing a file from another repository, or a multi-root workspace holding several repositories, never retargets the chat. The header's repository pill shows the anchor and its branch; click it (or run **Webilot: Switch Repository…**) to move the anchor explicitly. Attach gestures always target the anchored repository — a file from a different repository is refused with both names shown, never silently attached to a session elsewhere.
+The chat follows one repository per window, chosen without asking: the one this workspace used last, else the active editor's, else the first a workspace folder resolves to — including folders that merely contain repositories, such as `~/src` opened directly. The status bar shows `repo · branch`; click it (or run **Webilot: Switch Repository…**) to move it. Every path is resolved by Git through the host to a canonical root, so a workspace opened through a symlink, a different drive-letter case, or a submodule never makes one file look like it belongs to two repositories. Attaching a file from another repository offers a one-click switch in a notification, never a modal, and attaches nothing until you take it.
 
-The header also names the current session; click it (or run **Webilot: Switch Session…**) to switch between the anchored repository's sessions or start a new one. Sessions belong to their repository, live under `~/.webilot`, nothing is deleted by switching, and a session held open by another process refuses the switch rather than stealing its lock.
+Opening a repository resumes its most recent session. The header names it; click it (or run **Webilot: Switch Session…**) to switch or start one. Sessions live under `~/.webilot`, and nothing is deleted by switching. **Webilot: Open Chat in Browser** opens the same session in the browser console.
 
 ## Rendering
 
@@ -79,8 +79,8 @@ For Visual Studio Code, replace `codium` with `code`. Reload the editor, open a 
 
 ## Development
 
-Open this directory in VS Code or VSCodium and press F5 to launch an Extension Development Host. The host bundle is `out/extension.cjs` and the webview bundle is `out/webview.js`; `npm run check` runs the tests and creates an installable VSIX.
+Open this directory in VS Code or VSCodium and press F5 to launch an Extension Development Host. The extension bundle is `out/extension.cjs`, the bundled host is `out/host.cjs`, and the shared chat UI is `out/ui/`; `npm run check` runs the tests and creates an installable VSIX.
 
 ## Integration boundary
 
-The sidebar calls `createWebilot()` and the UI-independent engine directly. VS Code supplies editor selections, clipboard access, rendering, and operator confirmations; the shared engine owns session transitions, the open-turn set, raw evidence persistence, strict response validation, the outbound disclosure gate, patch checks, and patch application. The extension carries no secret-scan, disclosure, or patch policy of its own, and the webview writes every model-authored string into the DOM as text, labelled `from web chat`.
+On activation the extension reads `~/.webilot/host.json`; when no compatible host is running it starts the bundled `out/host.cjs` with VS Code's own runtime, then talks to it over loopback HTTP and one event stream. The webview loads the shared chat bundle from `out/ui/` and posts every gesture to the extension host, which forwards it to the Webilot host or handles it natively: the file quick pick, skill, session, and template pickers, read-only diff editors, and the clipboard. A gesture that discloses bytes or touches the worktree comes back from the host as a confirmation first; the webview's modal, or a native one for context-menu gestures, is the only way it proceeds. The extension carries no secret-scan, disclosure, or patch policy of its own, and the webview writes every model-authored string into the DOM as text.

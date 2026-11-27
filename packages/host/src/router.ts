@@ -1,5 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ErrorBody, ErrorCode, RejectionEnvelope } from "./contract.js";
+export type ErrorCode =
+  | "bad-request"
+  | "unauthorized"
+  | "forbidden"
+  | "not-found"
+  | "method-not-allowed"
+  | "payload-too-large"
+  | "unsupported-media-type"
+  | "internal";
+export interface ErrorBody {
+  code: ErrorCode;
+  message: string;
+}
 
 export interface Reply {
   status: number;
@@ -24,26 +36,17 @@ export interface Route {
 }
 
 export class ApiError extends Error {
-  /** The refusal diagnostic, when the boundary that refused produced one. */
-  rejection?: RejectionEnvelope;
   constructor(
     readonly status: number,
     readonly code: ErrorCode,
     message: string,
-    readonly rev?: number,
   ) {
     super(message);
-  }
-  withRejection(rejection: RejectionEnvelope): ApiError {
-    this.rejection = rejection;
-    return this;
   }
 }
 export const errorBody = (error: ApiError): ErrorBody => ({
   code: error.code,
   message: error.message,
-  ...(error.rev === undefined ? {} : { rev: error.rev }),
-  ...(error.rejection ? { rejection: error.rejection } : {}),
 });
 
 export const json = (status: number, value: unknown): Reply => ({

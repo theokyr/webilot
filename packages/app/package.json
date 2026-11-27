@@ -1,0 +1,24 @@
+{
+  "name": "@webilot/app",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./contract": {
+      "source": "./src/contract.ts",
+      "types": "./dist/contract.d.ts",
+      "default": "./dist/contract.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@webilot/core": "*",
+    "@webilot/domain": "*",
+    "@webilot/infra": "*",
+    "zod": "^3.25.0"
+  }
+}

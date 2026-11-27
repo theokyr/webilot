@@ -18,7 +18,7 @@ import type {
   OperatorTurnView,
   SearchHitView,
   TurnView,
-} from "./protocol.js";
+} from "./contract.js";
 
 type SessionState = Engine["state"];
 type ResponseEnvelope = ReceiveResult["response"];
@@ -253,12 +253,17 @@ export function actionCards(
                     local(
                       "located loosely",
                       review.repairs
-                        .map((r) => `${r.path}:${r.line} edit ${r.edit} · ${r.tier.replaceAll("_", " ")}`)
+                        .map(
+                          (r) =>
+                            `${r.path}:${r.line} edit ${r.edit} · ${r.tier.replaceAll("_", " ")}`,
+                        )
                         .join("\n"),
                     ),
                   ]
                 : []),
-              ...(first && review?.warnings?.length ? [local("warnings", review.warnings.join("\n"))] : []),
+              ...(first && review?.warnings?.length
+                ? [local("warnings", review.warnings.join("\n"))]
+                : []),
             ],
           ),
           diff: shown ? diffLines(shown) : [],
@@ -280,9 +285,10 @@ export function actionCards(
           ...card("context asks", [`${action.requests.length} ask(s)`], []),
           asks,
           // One gesture is only worth offering when it saves gestures.
-          grantAll: asks.filter((ask) => ask.canGrant).length >= 2
-            ? asks.filter((ask) => ask.canGrant).length
-            : 0,
+          grantAll:
+            asks.filter((ask) => ask.canGrant).length >= 2
+              ? asks.filter((ask) => ask.canGrant).length
+              : 0,
         };
       }
       case "request_command":

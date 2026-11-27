@@ -1,0 +1,791 @@
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import {
+  COMMAND_ALLOWLIST_FILE,
+  commandAllowlistFor,
+  importForeignSessions,
+  normalizeRepositoryPath,
+  selectionLabel,
+  templates,
+  type CommandAllowlist,
+  type Engine,
+  type EngineOptions,
+} from "@webilot/core";
+import type { TemplateId } from "@webilot/domain";
+import {
+  CopilotChatSource,
+  FileIndex,
+  SessionStore,
+  createWebilot,
+  resolveRepositoryPath,
+} from "@webilot/infra";
+import type {
+  ChatState,
+  ClientCommand,
+  ClientQuery,
+  CommandResult,
+  Notice,
+  QueryResults,
+  RejectionView,
+  RepoView,
+  TemplateView,
+  TurnView,
+} from "./contract.js";
+import { previewPatch } from "./patch-preview.js";
+import { buildTranscript, diffStats } from "./transcript.js";
+
+type SessionState = Engine["state"];
+type SourceSelection = Parameters<Engine["addSelection"]>[0];
+type Ok = Extract<CommandResult, { ok: true }>;
+const ok = (extra: Omit<Ok, "ok"> = {}): CommandResult => ({ ok: true, ...extra });
+const note = (text: string, tone: Notice["tone"] = "ok"): Notice => ({ text, tone });
+const SKILL_FILE = /^\.github\/skills\/([^/]+)\/SKILL\.md$/;
+const MANY_FILES = 25;
+
+/**
+ * Read from the user configuration directory, never from the repository: a repository-controlled
+ * allowlist is chosen by whoever wrote the repository.
+ */
+export async function loadCommandAllowlist(root: string): Promise<string[][]> {
+  const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  try {
+    const file = JSON.parse(
+      await readFile(join(base, COMMAND_ALLOWLIST_FILE), "utf8"),
+    ) as CommandAllowlist;
+    return commandAllowlistFor(file, root);
+  } catch {
+    return [];
+  }
+}
+
+export interface ChatOptions extends Omit<EngineOptions, "commandAllowlist"> {
+  /** Sessions home; defaults to WEBILOT_HOME or ~/.webilot. */
+  home?: string;
+}
+
+/**
+ * One repository's chat, shared by every client attached to it. It owns the engine and therefore
+ * the session lock; clients never lock anything. Commands run one at a time, in arrival order,
+ * because the engine is not reentrant, and every completed command republishes the state.
+ */
+export class ChatService {
+  private engine?: Engine;
+  private failure?: string;
+  private queue: Promise<unknown> = Promise.resolve();
+  private busy = 0;
+  private version = 0;
+  private readonly listeners = new Set<(state: ChatState) => void>();
+  private readonly artifacts = new Map<string, string>();
+  private transcriptCache?: { key: string; views: TurnView[] };
+  /** A notice produced outside any command, delivered with the next state. */
+  private pending?: Notice;
+  readonly index: FileIndex;
+
+  constructor(
+    readonly id: string,
+    readonly root: string,
+    private readonly options: ChatOptions = {},
+  ) {
+    this.index = new FileIndex(root);
+  }
+
+  /** Opens the engine and resumes this repository's most recent session, or starts one. */
+  async start(): Promise<void> {
+    try {
+      const engine = await createWebilot(this.root, {
+        ...this.options,
+        open: false,
+        commandAllowlist: await loadCommandAllowlist(this.root),
+      });
+      this.engine = engine;
+      const latest = (await engine.store.summaries()).find((summary) => summary.state);
+      if (latest) {
+        try {
+          await engine.open(latest.sessionId);
+          return;
+        } catch (cause) {
+          // Held by another process. Starting fresh keeps this chat usable; the held session
+          // stays exactly as it is.
+          await engine.open();
+          this.pending = note(
+            `The latest session is held by another process (${(cause as Error).message}); a new one was started.`,
+            "warn",
+          );
+          return;
+        }
+      }
+      await engine.open();
+    } catch (cause) {
+      this.failure = (cause as Error).message;
+    }
+  }
+  takeNotice(): Notice | undefined {
+    const held = this.pending;
+    delete this.pending;
+    return held;
+  }
+
+  close(): Promise<void> {
+    return this.engine?.store.release() ?? Promise.resolve();
+  }
+  releaseSync(): void {
+    this.engine?.store.releaseSync();
+  }
+
+  subscribe(listener: (state: ChatState) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Builds the state once and hands it to every subscriber. */
+  async publish(): Promise<ChatState> {
+    const state = await this.state();
+    for (const listener of this.listeners) listener(state);
+    return state;
+  }
+
+  private ready(): Engine {
+    if (!this.engine?.hasSession()) throw new Error(this.failure ?? "No session is open");
+    return this.engine;
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work, work);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Runs one command after every earlier one, then republishes. Never throws. */
+  command(command: ClientCommand): Promise<CommandResult> {
+    this.busy++;
+    void this.publish();
+    return this.serial(async () => {
+      try {
+        return await this.execute(command);
+      } catch (cause) {
+        return { ok: false as const, error: (cause as Error).message };
+      } finally {
+        this.busy--;
+        if (command.type === "applyPatch" || command.type === "attach") this.index.invalidate();
+        void this.publish();
+      }
+    });
+  }
+
+  async query<K extends ClientQuery["type"]>(
+    query: Extract<ClientQuery, { type: K }>,
+  ): Promise<QueryResults[K]> {
+    const engine = this.ready();
+    const result = await this.answer(engine, query as ClientQuery);
+    return result as QueryResults[K];
+  }
+
+  private async answer(
+    engine: Engine,
+    query: ClientQuery,
+  ): Promise<QueryResults[keyof QueryResults]> {
+    switch (query.type) {
+      case "files": {
+        const limit = Math.min(Math.max(query.limit ?? 200, 1), 2000);
+        const found = await this.index.search(query.query, limit, Math.max(query.offset ?? 0, 0));
+        return {
+          items: found.items.map(({ path, positions }) => ({ path, positions })),
+          total: found.total,
+          truncated: found.truncated,
+        };
+      }
+      case "allFiles":
+        return {
+          paths: await this.index.list(),
+          selected: engine.state.selections
+            .filter((selection) => selection.start === undefined)
+            .map((selection) => normalizeRepositoryPath(selection.path)),
+        };
+      case "tree":
+        return this.index.children(query.dir);
+      case "skills":
+        return {
+          available: await engine.context.discoverSkills(engine.root, engine.skillRoots),
+          selected: [...engine.state.selectedSkills],
+        };
+      case "sessions": {
+        const current = engine.state.sessionId;
+        return (await engine.store.summaries()).map((summary) => {
+          const state = summary.state;
+          return {
+            id: summary.sessionId,
+            label: summary.name ?? summary.sessionId.slice(0, 8),
+            description: state
+              ? [
+                  state.task ? state.task.slice(0, 60) : "no task yet",
+                  `turn ${state.nextTurn}`,
+                  state.updatedAt?.slice(0, 16).replace("T", " "),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : `unreadable: ${summary.loadError ?? "unknown"}`,
+            current: summary.sessionId === current,
+          };
+        });
+      }
+      case "patchFiles": {
+        const patch = engine.state.activePatch;
+        const review = engine.state.patchReview;
+        if (!patch || !review) return [];
+        return previewPatch(engine.root, patch, review.paths);
+      }
+    }
+  }
+
+  /** Adds one selection, treating "already selected" as done. Returns how many were added. */
+  private async select(engine: Engine, selection: SourceSelection): Promise<number> {
+    try {
+      await engine.addSelection(selection);
+      return 1;
+    } catch (cause) {
+      if (String(cause).includes("already selected")) return 0;
+      throw cause;
+    }
+  }
+
+  /** Repository-relative paths for what a client named; absolute paths must resolve here. */
+  private async relativePaths(paths: string[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const raw of paths) {
+      if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(raw)) {
+        out.push(normalizeRepositoryPath(raw));
+        continue;
+      }
+      const resolved = await resolveRepositoryPath(raw);
+      if (!resolved) throw new Error(`${raw} is not inside a Git repository`);
+      if (resolved.root !== this.root)
+        throw new Error(
+          `${raw} belongs to ${basename(resolved.root)}, but this chat is anchored to ${basename(this.root)}`,
+        );
+      if (resolved.relative === "") {
+        out.push("");
+        continue;
+      }
+      const isDirectory = (await stat(raw)).isDirectory();
+      out.push(isDirectory ? `${resolved.relative}/` : resolved.relative);
+    }
+    return out;
+  }
+
+  private async execute(command: ClientCommand): Promise<CommandResult> {
+    const engine = this.ready();
+    switch (command.type) {
+      case "send": {
+        // Re-sending an unchanged task must not rewrite it: saving a task clears any carried
+        // continuation, and an operator who only wanted the bytes again did not ask for that.
+        if (command.text && command.text !== engine.state.task) await engine.setTask(command.text);
+        if (!command.confirmed) return this.buildConfirmation(engine);
+        const built = await engine.buildRequest();
+        return ok({
+          copy: built.json,
+          notice: note(
+            [
+              `Message ${built.turnId} is on your clipboard — paste it into your chat.`,
+              ...built.warnings,
+              ...(built.secretWarnings.length
+                ? [`Secret scan: ${built.secretWarnings.join(", ")}`]
+                : []),
+            ].join(" "),
+          ),
+        });
+      }
+      case "accept":
+        return this.accept(engine, command.raw);
+      case "setCriteria":
+        await engine.setCriteria(command.lines);
+        return ok();
+      case "setSystemPrompt":
+        await engine.setSystemPrompt(command.text);
+        return ok();
+      case "setTemplate": {
+        if (!Object.hasOwn(templates, command.id))
+          throw new Error(`Unknown template: ${command.id}`);
+        await engine.setTemplate(command.id as TemplateId);
+        return ok(
+          command.id === "compact"
+            ? {
+                notice: note(
+                  "This chat is set to ask for a compaction. Send it, paste the digest back, then pick your usual style again.",
+                  "warn",
+                ),
+              }
+            : {},
+        );
+      }
+      case "setSkills": {
+        const wanted = new Set(command.names.map((name) => name.toLowerCase()));
+        const held = new Set(engine.state.selectedSkills.map((name) => name.toLowerCase()));
+        for (const name of engine.state.selectedSkills.filter((n) => !wanted.has(n.toLowerCase())))
+          await engine.removeSkill(name);
+        for (const name of command.names.filter((n) => !held.has(n.toLowerCase())))
+          await engine.addSkill(name);
+        return ok();
+      }
+      case "attach": {
+        const named = await this.relativePaths(command.paths);
+        const listed = named.some((path) => path === "" || path.endsWith("/"))
+          ? await this.index.list()
+          : [];
+        const files = named.flatMap((path) =>
+          path === ""
+            ? listed
+            : path.endsWith("/")
+              ? listed.filter((f) => f.startsWith(path))
+              : [path],
+        );
+        if (!files.length) throw new Error("The selection contains no repository files");
+        if (!command.confirmed) {
+          const skills = files.filter((path) => SKILL_FILE.test(path));
+          if (files.length > MANY_FILES || skills.length)
+            return ok({
+              confirm: {
+                title:
+                  files.length > MANY_FILES
+                    ? `Attach ${files.length} files to Webilot context?`
+                    : `Attach ${skills.join(", ")} as source?`,
+                detail: [
+                  "Every attached file is packed whole into the next message.",
+                  ...(skills.length
+                    ? [
+                        "A SKILL.md is usually attached as a skill (instructions) from the skills picker. Attached as source, the model sees it as a file it may edit.",
+                      ]
+                    : []),
+                ].join("\n"),
+                action: "Attach",
+              },
+            });
+        }
+        let added = 0;
+        if (command.range && files.length === 1)
+          added += await this.select(engine, {
+            path: files[0]!,
+            start: command.range.start,
+            end: command.range.end,
+          });
+        else for (const path of files) added += await this.select(engine, { path });
+        const label =
+          command.range && files.length === 1
+            ? `${files[0]}:${command.range.start}${command.range.end === command.range.start ? "" : `-${command.range.end ?? ""}`}`
+            : `${added} file(s)`;
+        return ok({
+          notice: note(
+            added ? `Attached ${label}` : "Everything in that selection was already attached",
+          ),
+        });
+      }
+      case "syncFiles": {
+        const wanted = new Set(command.paths.map(normalizeRepositoryPath));
+        const whole = new Set<string>();
+        // Whole-file picks only manage whole-file selections; line ranges stay untouched.
+        for (const selection of [...engine.state.selections])
+          if (selection.start === undefined) {
+            const path = normalizeRepositoryPath(selection.path);
+            if (!wanted.has(path)) await engine.removeSelection(selectionLabel(selection));
+            else whole.add(path);
+          }
+        let added = 0;
+        for (const path of wanted)
+          if (!whole.has(path)) added += await this.select(engine, { path });
+        return ok(added ? { notice: note(`Attached ${added} file(s)`) } : {});
+      }
+      case "removeChip":
+        if (command.kind === "skill") await engine.removeSkill(command.value);
+        else await engine.removeSelection(command.value);
+        return ok();
+      case "clearContext":
+        await engine.clearSelections();
+        return ok({ notice: note("Source context cleared. Skills stay attached.") });
+      case "copyTurn": {
+        if (!command.confirmed) {
+          const raw = await engine.store.readArtifact(
+            engine.state.sessionId,
+            `${command.turnId}_request.json`,
+          );
+          const persisted = JSON.parse(raw) as {
+            context: { label: string }[];
+            constraints: { allowedPaths: string[] };
+          };
+          return ok({
+            confirm: {
+              title: `Disclose message ${command.turnId} again?`,
+              detail: [
+                "This is a re-disclosure: these bytes have already left once, and the chat you paste them into now may never have seen this material.",
+                "",
+                `Included (${persisted.context.length}): ${persisted.context.map((x) => x.label).join(", ")}`,
+                `Selected source: ${persisted.constraints.allowedPaths.join(", ") || "none"}`,
+                "Re-copying allocates no turn; the harness rechecks the recorded digest first.",
+              ].join("\n"),
+              action: "Disclose and copy",
+            },
+          });
+        }
+        const copied = await engine.copyRequest(command.turnId);
+        return ok({
+          copy: copied.json,
+          notice: note(
+            `Message ${copied.turnId} is on your clipboard again.${copied.secretWarnings.length ? ` Secret scan: ${copied.secretWarnings.join(", ")}` : ""}`,
+          ),
+        });
+      }
+      case "discardTurn":
+        if (!command.confirmed)
+          return ok({
+            confirm: {
+              title: `Discard open message ${command.turnId}?`,
+              detail: "A reply to it will then be rejected. The turn id is never reused.",
+              action: "Discard",
+              danger: true,
+            },
+          });
+        await engine.discardTurn(command.turnId);
+        return ok();
+      case "applyPatch": {
+        const patch = engine.state.activePatch;
+        const review = engine.state.patchReview;
+        if (!patch || !review) throw new Error("There is no reviewed patch to apply");
+        if (!command.confirmed) {
+          const stats = diffStats(patch);
+          return ok({
+            confirm: {
+              title: `Apply the reviewed patch (+${stats.additions} −${stats.deletions})?`,
+              detail: [
+                review.paths.join("\n"),
+                ...(review.unselected?.length
+                  ? ["", `Not selected as context: ${review.unselected.join(", ")}`]
+                  : []),
+                "",
+                "Suggested commands remain inert; applying changes only these files.",
+              ].join("\n"),
+              action: "Apply patch",
+            },
+          });
+        }
+        await engine.apply();
+        return ok({ notice: note("Patch applied.") });
+      }
+      case "grantAsk":
+        await engine.grantAsk(command.id);
+        return ok({
+          notice: note("Granted. The file is attached and will travel with the next message."),
+        });
+      case "grantAllAsks": {
+        const { granted, failed } = await engine.grantAllAsks();
+        return ok({
+          notice: note(
+            [
+              `Granted ${granted.length} file ask(s); they travel with the next message.`,
+              ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
+            ].join(" "),
+            failed.length ? "warn" : "ok",
+          ),
+        });
+      }
+      case "searchAsk": {
+        const hits = await engine.searchAsk(command.id);
+        return ok({
+          notice: note(
+            hits.length
+              ? `${hits.length} hit(s). They travel with the next message as coordinates; attach one as source, or deny the ask.`
+              : "No hits in this repository. The no-match answer travels with the next message.",
+            hits.length ? "ok" : "warn",
+          ),
+        });
+      }
+      case "grantAskHit":
+        await engine.grantAsk(command.id, {
+          path: command.path,
+          start: command.line,
+          end: command.line,
+        });
+        return ok({
+          notice: note(
+            `Granted ${command.path}:${command.line}. It travels with the next message.`,
+          ),
+        });
+      case "denyAsk":
+        await engine.denyAsk(command.id, command.reason);
+        return ok();
+      case "copyRejection": {
+        const copy = await engine.copyRejection();
+        return ok({
+          copy: copy.json,
+          notice: note(
+            `Rejection notice copied (${copy.bytes} bytes). Paste it into the same chat.`,
+          ),
+        });
+      }
+      case "dismissRejection":
+        await engine.clearRejection();
+        return ok();
+      case "newChat":
+        if (!command.confirmed)
+          return ok({
+            confirm: {
+              title: "Start a new Webilot session?",
+              detail:
+                "The current session stays on disk and can be reopened from the session list. Nothing is deleted.",
+              action: "New session",
+            },
+          });
+        await engine.newSession();
+        return ok();
+      case "switchSession":
+        if (command.id !== engine.state.sessionId) await engine.switchSession(command.id);
+        return ok();
+      case "armHandoff":
+        await engine.armHandoff(command.on);
+        return ok({
+          notice: note(
+            command.on
+              ? "Handoff armed. The next message carries a digest of this session for a fresh conversation."
+              : "Handoff disarmed.",
+          ),
+        });
+      case "importCopilotChat": {
+        const source = new CopilotChatSource();
+        const foreign = await source.discover(engine.root);
+        if (!foreign.length)
+          return ok({
+            notice: note(
+              `No ${source.label} conversations were found for ${basename(engine.root)}.`,
+              "warn",
+            ),
+          });
+        // A fresh store: the engine's own store holds the open session's writer lock, and the
+        // import must neither trip over it nor release it.
+        const report = await importForeignSessions(
+          new SessionStore(engine.root, this.options.home),
+          foreign,
+          basename(engine.root),
+        );
+        const parts = [
+          `${report.imported.length} imported`,
+          ...(report.skippedExisting ? [`${report.skippedExisting} already imported`] : []),
+          ...(report.skippedEmpty ? [`${report.skippedEmpty} empty skipped`] : []),
+        ];
+        return ok({ notice: note(`${source.label}: ${parts.join(", ")}.`) });
+      }
+    }
+  }
+
+  /** The disclosure gate: what a build would send, derived from the non-allocating preview. */
+  private async buildConfirmation(engine: Engine): Promise<CommandResult> {
+    const preview = await engine.previewRequest();
+    const armed = engine.state.handoff?.armed === true;
+    return ok({
+      confirm: {
+        title: `Send message ${preview.turnId} (≈${preview.estimatedTokens} tokens) to your web chat?`,
+        detail: [
+          `${preview.bytes} bytes go to a shared clipboard every application here can read, and then into an untrusted web chat provider you do not control.`,
+          ...(armed
+            ? [
+                "A handoff is armed: this re-discloses prior task text, notes, and paths to a conversation that has never seen them.",
+              ]
+            : []),
+          "",
+          `Included (${preview.included.length}): ${preview.included.map((x) => x.label).join(", ")}`,
+          ...(preview.omitted.length
+            ? [
+                `Omitted whole for budget (${preview.omitted.length}): ${preview.omitted.map((x) => x.label).join(", ")}`,
+              ]
+            : []),
+          `Selected source: ${preview.allowedPaths.join(", ") || "none"}`,
+          ...(preview.secretWarnings.length
+            ? [`Secret scan (indicative only): ${preview.secretWarnings.join(", ")}`]
+            : []),
+        ].join("\n"),
+        action: "Copy and send",
+      },
+    });
+  }
+
+  private async accept(engine: Engine, raw: string): Promise<CommandResult> {
+    try {
+      // Byte-exact: no trim, no CRLF normalization, no re-serialization anywhere on this path.
+      const result = await engine.receive(raw);
+      return ok({
+        accepted: true,
+        notice: note(
+          [
+            result.resolvedStale
+              ? `Reply accepted for ${result.turnId} — it answered an older message than the last one you sent.`
+              : `Reply accepted for ${result.turnId}.`,
+            ...result.warnings,
+          ].join(" "),
+          result.warnings.length ? "warn" : "ok",
+        ),
+      });
+    } catch (cause) {
+      // The stored rejection is published with the state; when the model can act on it, the
+      // notice rides the clipboard at once.
+      const stored = engine.state.lastRejection;
+      if (stored && stored.envelope.stage !== "harness") {
+        const copy = await engine.copyRejection().catch(() => undefined);
+        if (copy)
+          return {
+            ok: false,
+            error: (cause as Error).message,
+            copy: copy.json,
+            notice: note(
+              "Rejected — the refusal notice is on your clipboard. Paste it into the same chat; the turn stays open and a corrected reply binds to it.",
+              "danger",
+            ),
+          };
+      }
+      return {
+        ok: false,
+        error: (cause as Error).message,
+        notice: note("Rejected. The details are below the reply box.", "danger"),
+      };
+    }
+  }
+
+  private async artifact(engine: Engine, turnId: string, name: string): Promise<string> {
+    const key = `${engine.state.sessionId}/${turnId}/${name}`;
+    const held = this.artifacts.get(key);
+    if (held !== undefined) return held;
+    const value = await engine.store.readArtifact(engine.state.sessionId, `${turnId}_${name}`);
+    // Turn artifacts are write-once except the response, which a later accept may replace.
+    if (name !== "response.json") this.artifacts.set(key, value);
+    return value;
+  }
+
+  private rejectionView(state: SessionState): RejectionView | null {
+    const stored = state.lastRejection;
+    if (!stored) return null;
+    return {
+      stage: stored.envelope.stage,
+      ...(stored.turnId ? { turnId: stored.turnId } : {}),
+      message: stored.envelope.errors[0]?.message ?? "The reply was refused.",
+      errors: stored.envelope.errors.map((error) => ({
+        code: error.code,
+        message: error.message,
+        suggestions: [...error.suggestions],
+      })),
+      offerCopy: stored.envelope.stage !== "harness",
+    };
+  }
+
+  /** The whole view model. Rendering never throws; a partial state still renders. */
+  async state(): Promise<ChatState> {
+    const message: ChatState = {
+      type: "state",
+      version: ++this.version,
+      busy: this.busy > 0,
+      connected: false,
+      reason: this.failure ?? "Opening the repository…",
+      session: null,
+      repo: null,
+      pendingAsks: [],
+      task: "",
+      chips: [],
+      criteria: [],
+      systemPrompt: "",
+      templates: [],
+      preview: null,
+      openTurns: [],
+      transcript: [],
+      rejection: null,
+      flags: [],
+      handoffArmed: false,
+    };
+    const engine = this.engine;
+    if (!engine?.hasSession()) return message;
+    const state = engine.state;
+    message.connected = true;
+    delete message.reason;
+    try {
+      message.session = {
+        id: state.sessionId,
+        label: state.name ?? state.sessionId.slice(0, 8),
+        epoch: state.chatEpoch,
+        epochStart: state.epochStartTurn,
+      };
+      message.task = state.task;
+      message.criteria = [...state.acceptanceCriteria];
+      message.systemPrompt = state.systemPrompt ?? "";
+      message.handoffArmed = state.handoff?.armed === true;
+      message.chips = [
+        ...state.selections.map((selection) => ({
+          label: selectionLabel(selection),
+          value: selectionLabel(selection),
+          kind: "source" as const,
+        })),
+        ...state.selectedSkills.map((name) => ({
+          label: name,
+          value: name,
+          kind: "skill" as const,
+        })),
+      ];
+      message.templates = Object.keys(templates).map((id): TemplateView => ({
+        id,
+        text: templates[id as TemplateId],
+        selected: id === state.template,
+      }));
+      message.openTurns = state.openTurns.map((turn) => ({
+        turnId: turn.turnId,
+        attempts: turn.attempts,
+        builtAt: turn.builtAt,
+      }));
+      message.flags = [
+        ...(state.handoff?.armed ? ["handoff armed"] : []),
+        ...(state.continuation ? [`continuation from ${state.continuation.turnId}`] : []),
+        ...(state.template !== "implement" ? [`style: ${state.template}`] : []),
+      ];
+      message.rejection = this.rejectionView(state);
+      // Newest turn first: the freshest asks are the ones being asked right now.
+      message.pendingAsks = [...state.askLedger]
+        .filter((entry) => entry.status === "pending")
+        .sort((a, b) => Number(b.turnId) - Number(a.turnId))
+        .map((entry) => ({
+          id: entry.id,
+          kind: entry.kind,
+          display: entry.display,
+          reason: entry.reason,
+          canGrant: entry.kind === "file",
+          canSearch: entry.kind === "search",
+          ...(entry.kind === "search" && entry.hits ? { hits: entry.hits } : {}),
+        }));
+      const inspected = await engine.repository.inspect(engine.root).catch(() => undefined);
+      const repo: RepoView = {
+        id: this.id,
+        name: inspected?.rootName ?? basename(engine.root),
+        branch: inspected?.branch ?? "",
+        dirty: inspected?.dirty ?? false,
+        root: engine.root,
+      };
+      message.repo = repo;
+      // The transcript is a pure function of the event log and the projection, so it is rebuilt
+      // only when either moved; every other publish reuses it.
+      const key = `${state.sessionId}:${state.lastEventHash ?? ""}`;
+      if (this.transcriptCache?.key !== key) {
+        const events = await engine.store.readEvents(state.sessionId);
+        const byText = new Map(Object.entries(templates).map(([id, text]) => [text, id] as const));
+        this.transcriptCache = {
+          key,
+          views: await buildTranscript({
+            events,
+            state,
+            read: (turnId, name) => this.artifact(engine, turnId, name),
+            templateIdOf: (text) => byText.get(text),
+          }),
+        };
+      }
+      message.transcript = this.transcriptCache.views;
+      if (state.task.trim()) {
+        const preview = await engine.previewRequest().catch(() => undefined);
+        if (preview)
+          message.preview = { tokens: preview.estimatedTokens, omitted: preview.omitted.length };
+      }
+    } catch {
+      /* a partial state still renders; the transcript simply shows what was read */
+    }
+    return message;
+  }
+}
