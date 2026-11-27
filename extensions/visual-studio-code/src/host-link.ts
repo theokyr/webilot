@@ -34,7 +34,12 @@ export class HostLink {
 
   private async host(): Promise<HostRecord> {
     if (this.record) return this.record;
-    this.starting ??= ensureHost({ protocol: HOST_PROTOCOL, command: this.start, env: this.env })
+    this.starting ??= ensureHost({
+      protocol: HOST_PROTOCOL,
+      command: this.start,
+      env: this.env,
+      onReplaced: (old) => this.replaced?.(old),
+    })
       .then((record) => (this.record = record))
       .finally(() => delete this.starting);
     return this.starting;
@@ -158,6 +163,9 @@ export class HostLink {
     this.stream = held;
     void connect();
   }
+
+  /** Set by the owner: told when an older host was stopped to make way for this one. */
+  replaced?: (old: HostRecord) => void;
 
   /** Set by the owner: how to re-open a repository the host no longer knows. */
   reopen?: (repo: string) => void;

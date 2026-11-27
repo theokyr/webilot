@@ -47,6 +47,10 @@ export class WebilotController implements vscode.Disposable {
       [process.execPath, path.join(out, "host.cjs"), "--ui", path.join(out, "ui")],
       { ELECTRON_RUN_AS_NODE: "1", WEBILOT_HOST_MAIN: "1" },
     );
+    this.link.replaced = (old) =>
+      void vscode.window.showInformationMessage(
+        `Webilot replaced an older host (pid ${old.pid}, started ${old.startedAt}) that this version could not talk to.`,
+      );
     this.link.reopen = () => {
       if (this.repo) void this.link.open(this.repo.root).catch(() => undefined);
     };

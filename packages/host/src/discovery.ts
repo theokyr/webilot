@@ -9,11 +9,24 @@ import { dirname, join } from "node:path";
  * How clients find the host: one owner-only file in the Webilot home naming its port, token, and
  * process. A client that finds no live host of its protocol starts one and waits for this file.
  */
-/** Bumped whenever a client of an older host could misread this one. */
-export const HOST_PROTOCOL = 2;
+import { COMMAND_TYPES, QUERY_TYPES } from "@webilot/app/contract";
+
+/**
+ * What a client and a host must agree on. The number is bumped by hand for changes in meaning;
+ * the fingerprint of every command and query type changes by itself whenever one is added or
+ * removed, so a window built against a newer contract never keeps talking to an older host —
+ * it replaces it.
+ */
+function fingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++)
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
+export const HOST_PROTOCOL = `3:${fingerprint(JSON.stringify([COMMAND_TYPES, QUERY_TYPES]))}`;
 
 export interface HostRecord {
-  protocol: number;
+  protocol: string;
   port: number;
   token: string;
   pid: number;
@@ -122,13 +135,13 @@ export function call(
   });
 }
 
-export async function healthy(record: HostRecord, protocol: number): Promise<boolean> {
+export async function healthy(record: HostRecord, protocol: string): Promise<boolean> {
   if (!alive(record.pid)) return false;
   try {
     const reply = await call(record, "GET", "/api/health", undefined, 3000);
     return (
       reply.status === 200 &&
-      (JSON.parse(reply.body) as { protocol?: number }).protocol === protocol
+      (JSON.parse(reply.body) as { protocol?: string }).protocol === protocol
     );
   } catch {
     return false;
@@ -136,41 +149,78 @@ export async function healthy(record: HostRecord, protocol: number): Promise<boo
 }
 
 export interface EnsureOptions {
-  protocol: number;
+  protocol: string;
   /** argv that starts a host process in the background, e.g. [process.execPath, "host.cjs"]. */
   command: string[];
   env?: NodeJS.ProcessEnv;
   home?: string;
   timeoutMs?: number;
+  /** Told about a host of another protocol this call stopped, so the client can say so. */
+  onReplaced?: (old: HostRecord) => void;
 }
+
+export const logPath = (home = webilotHome()): string => join(home, "host.log");
+
+const describeHost = (record: HostRecord): string =>
+  `pid ${record.pid}, port ${record.port}, started ${record.startedAt}, protocol ${String(record.protocol)}`;
 
 /**
  * The live host of this protocol, started when there is none. A host of another protocol is
- * asked to stop first, so a newer client never talks to an older host it might misread.
+ * asked to stop first, so a newer client never talks to an older host it might misread. Every
+ * failure names the process involved and where the host's own output went.
  */
 export async function ensureHost(options: EnsureOptions): Promise<HostRecord> {
-  const held = await readRecord(options.home);
+  const home = options.home ?? webilotHome();
+  const held = await readRecord(home);
   if (held && (await healthy(held, options.protocol))) return held;
-  if (held && alive(held.pid))
+  if (held && alive(held.pid)) {
+    // Replace a host of another protocol: ask it to stop, and wait for it to be gone, since a
+    // new host refuses to start while the recorded one is still alive.
     await call(held, "POST", "/api/shutdown", {}, 3000).catch(() => undefined);
+    for (let waited = 0; alive(held.pid) && waited < 6000; waited += 100)
+      await new Promise((settle) => setTimeout(settle, 100));
+    if (alive(held.pid))
+      throw new Error(
+        `An older Webilot host is still running and did not stop when asked (${describeHost(held)}). End process ${held.pid} and try again.`,
+      );
+    options.onReplaced?.(held);
+  }
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const log = await open(logPath(home), "a", 0o600);
   const [program, ...args] = options.command;
-  const child = spawn(program!, args, {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    env: {
-      ...process.env,
-      ...options.env,
-      ...(options.home ? { WEBILOT_HOME: options.home } : {}),
-    },
-  });
+  let child;
+  try {
+    child = spawn(program!, args, {
+      detached: true,
+      stdio: ["ignore", log.fd, log.fd],
+      windowsHide: true,
+      env: { ...process.env, ...options.env, WEBILOT_HOME: home },
+    });
+  } finally {
+    await log.close();
+  }
   child.unref();
+  let exited: number | null | undefined;
+  child.once("exit", (code) => (exited = code));
   const deadline = Date.now() + (options.timeoutMs ?? 15000);
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && exited === undefined) {
     await new Promise((settle) => setTimeout(settle, 150));
-    const record = await readRecord(options.home);
+    const record = await readRecord(home);
     if (record && record.pid === child.pid && (await healthy(record, options.protocol)))
       return record;
   }
-  throw new Error("The Webilot host did not start in time");
+  const blocker = await readRecord(home);
+  throw new Error(
+    [
+      exited !== undefined
+        ? `The Webilot host (pid ${child.pid}) exited with code ${exited} while starting.`
+        : `The Webilot host (pid ${child.pid}) did not start within ${(options.timeoutMs ?? 15000) / 1000}s.`,
+      blocker && blocker.pid !== child.pid
+        ? `Another host is recorded in ${recordPath(home)} (${describeHost(blocker)}).`
+        : "",
+      `Its output is in ${logPath(home)}.`,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
 }

@@ -346,3 +346,83 @@ test("searches run when a reply arrives, one gesture answers every ask, and sear
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("the host fingerprint covers exactly the commands and queries the host accepts", async () => {
+  const { commandSchema, querySchema } = await import("../packages/app/src/commands.js");
+  const { COMMAND_TYPES, QUERY_TYPES } = await import("../packages/app/src/contract.js");
+  const accepted = (schema: typeof commandSchema | typeof querySchema): string[] =>
+    [...schema.optionsMap.keys()].map(String).sort();
+  assert.deepEqual(accepted(commandSchema), [...COMMAND_TYPES].sort());
+  assert.deepEqual(accepted(querySchema), [...QUERY_TYPES].sort());
+  const { HOST_PROTOCOL } = await import("../packages/host/src/discovery.js");
+  assert.match(HOST_PROTOCOL, /^3:[0-9a-f]{8}$/);
+});
+
+test("a refused command reads as one sentence, not a schema dump", async () => {
+  await withHost(async (host) => {
+    const root = await repository();
+    try {
+      const { id } = await client(host).open(root);
+      const origin = `http://127.0.0.1:${host.port}`;
+      const reply = await fetch(`${origin}/api/r/${id}/command`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ command: { type: "fromTheFuture" } }),
+      });
+      assert.equal(reply.status, 400);
+      const { message } = (await reply.json()) as { message: string };
+      assert.match(message, /^The request was refused — type: .*reload the window/);
+      assert.doesNotMatch(message, /\[|\{/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a host of another protocol is stopped, named, and replaced", async () => {
+  const { ensureHost, HOST_PROTOCOL, call, readRecord, alive } =
+    await import("../packages/host/src/discovery.js");
+  const { spawn } = await import("node:child_process");
+  const home = await mkdtemp(join(tmpdir(), "webilot-replace-"));
+  // An "old host": answers health with protocol 2 and exits when asked to shut down.
+  const fake = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const http=require("http"),fs=require("fs"),p=require("path");
+       const s=http.createServer((q,r)=>{r.setHeader("content-type","application/json");
+         if(q.url==="/api/shutdown"){r.end("{}");setTimeout(()=>process.exit(0),50);return;}
+         r.end(JSON.stringify({protocol:2,pid:process.pid}));});
+       s.listen(0,"127.0.0.1",()=>fs.writeFileSync(p.join(process.argv[1],"host.json"),
+         JSON.stringify({protocol:2,port:s.address().port,token:"x",pid:process.pid,startedAt:"then"})));`,
+      home,
+    ],
+    { stdio: "ignore" },
+  );
+  try {
+    for (let i = 0; i < 50 && !(await readRecord(home)); i++)
+      await new Promise((settle) => setTimeout(settle, 50));
+    const replaced: number[] = [];
+    const record = await ensureHost({
+      protocol: HOST_PROTOCOL,
+      home,
+      command: [
+        process.execPath,
+        "--conditions=source",
+        "--import",
+        "tsx",
+        "packages/host/src/bin.ts",
+      ],
+      onReplaced: (old) => replaced.push(old.pid),
+    });
+    assert.deepEqual(replaced, [fake.pid]);
+    assert.notEqual(record.pid, fake.pid);
+    assert.equal(alive(fake.pid!), false);
+    assert.equal(record.protocol, HOST_PROTOCOL);
+    await call(record, "POST", "/api/shutdown", {});
+  } finally {
+    fake.kill();
+    await new Promise((settle) => setTimeout(settle, 300));
+    await rm(home, { recursive: true, force: true });
+  }
+});

@@ -59,12 +59,25 @@ async function readBody(req: IncomingMessage): Promise<string> {
 function fail(error: unknown): Reply {
   if (error instanceof ApiError) return json(error.status, errorBody(error));
   const issues = (error as { issues?: unknown }).issues;
-  if (Array.isArray(issues))
-    return json(400, { code: "bad-request", message: (error as Error).message });
+  if (Array.isArray(issues)) return json(400, { code: "bad-request", message: describe(issues) });
   return json(500, {
     code: "internal",
     message: error instanceof Error ? error.message : String(error),
   });
+}
+
+const STARTED = new Date().toISOString();
+
+/** One readable sentence for a refused command or query, never a schema dump. */
+function describe(issues: unknown[]): string {
+  const first = issues[0] as { path?: unknown[]; message?: string; code?: string } | undefined;
+  if (!first) return "The request was not understood";
+  const at = first.path?.length ? `${first.path.join(".")}: ` : "";
+  const hint =
+    first.code === "invalid_union_discriminator"
+      ? ` The running Webilot host (pid ${process.pid}, started ${STARTED}) is older than this window; reload the window to replace it, or end process ${process.pid}.`
+      : "";
+  return `The request was refused — ${at}${first.message ?? "invalid"}.${hint}`;
 }
 
 function send(req: IncomingMessage, res: ServerResponse, reply: Reply): void {
@@ -146,7 +159,7 @@ export async function createHost(options: HostOptions = {}): Promise<Host> {
     {
       method: "GET",
       pattern: "/api/health",
-      handler: () => json(200, { protocol: HOST_PROTOCOL, pid: process.pid }),
+      handler: () => json(200, { protocol: HOST_PROTOCOL, pid: process.pid, startedAt: STARTED }),
     },
     { method: "GET", pattern: "/api/repos", handler: () => json(200, workspace.list()) },
     {

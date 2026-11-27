@@ -301,7 +301,8 @@ export interface QueryResults {
   patchFiles: PatchFileView[];
 }
 
-const COMMANDS: ReadonlySet<string> = new Set<ClientCommand["type"]>([
+/** Every command type, in a fixed order. Also the input to the host compatibility fingerprint. */
+export const COMMAND_TYPES: readonly ClientCommand["type"][] = [
   "send",
   "accept",
   "setCriteria",
@@ -327,7 +328,16 @@ const COMMANDS: ReadonlySet<string> = new Set<ClientCommand["type"]>([
   "switchSession",
   "armHandoff",
   "importCopilotChat",
-]);
+];
+export const QUERY_TYPES: readonly ClientQuery["type"][] = [
+  "files",
+  "allFiles",
+  "tree",
+  "skills",
+  "sessions",
+  "patchFiles",
+];
+const COMMANDS: ReadonlySet<string> = new Set(COMMAND_TYPES);
 
 export const isCommandType = (type: unknown): type is ClientCommand["type"] =>
   typeof type === "string" && COMMANDS.has(type);

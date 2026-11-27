@@ -166,6 +166,11 @@ async function openConsole(args: Arguments, streams: MainStreams): Promise<void>
   const record = await ensureHost({
     protocol: HOST_PROTOCOL,
     command: [process.execPath, fileURLToPath(new URL("../../host/dist/bin.js", import.meta.url))],
+    onReplaced: (old) =>
+      void write(
+        streams.stderr,
+        `webilot: replaced an older host (pid ${old.pid}, started ${old.startedAt}) that spoke another protocol\n`,
+      ),
   });
   const opened = await call(record, "POST", "/api/repos/open", { path: resolve(args.repository) });
   if (opened.status !== 200)
