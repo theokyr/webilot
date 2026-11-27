@@ -35,6 +35,10 @@ webilot /path/to/repository     # or run it inside the repository
 
 The extension in [`extensions/visual-studio-code`](extensions/visual-studio-code) renders the same chat in a sidebar and attaches to the same host — it starts one with VS Code's own runtime if needed, so no separate Node.js is required. A browser tab and any number of VS Code windows can be on the same session at once. See the extension README for build and install commands.
 
+### Web Agents (Copilot Agent Builder)
+
+[`copilot-agent/`](copilot-agent) holds what to give a web chat agent so it answers Webilot well: `SYSTEM.md` is a short system prompt for the agent's instructions field, and `SKILL.md` is the `webilot-usage` skill with the full response contract — edit actions, context asks, statuses, and how to handle a rejection. Upload both to the agent once; every request then needs only to be pasted.
+
 ### Programmatic Use
 
 With `--task`, `webilot` builds one request without the console and writes it to stdout:
