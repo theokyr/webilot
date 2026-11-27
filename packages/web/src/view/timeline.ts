@@ -385,6 +385,49 @@ function patchCard(
   );
 }
 
+function changeCard(
+  action: Extract<ResponseAction, { type: "edit" | "write" | "delete" }>,
+  review: PatchReview | undefined,
+): HTMLElement {
+  const target =
+    action.type === "edit" ? `${action.path} · ${action.edits.length} edit(s)` : action.path;
+  return card(
+    "",
+    [
+      el("span", { class: "card-title" }, action.type),
+      el("span", { class: "pill pill-muted num" }, target),
+    ],
+    [
+      ...fromChat("summary · from web chat", action.summary),
+      review
+        ? el(
+            "div",
+            null,
+            trust(
+              el("span", { class: "badge badge-verified" }, "verified locally"),
+              el("span", { class: "dim num" }, `reviewed ${clock(review.checkedAt)}`),
+            ),
+            verified(
+              [
+                `${review.paths.length} files · +${review.additions} −${review.deletions} · ${bytes(review.bytes)}`,
+                ...review.paths,
+                ...(review.unselected?.length
+                  ? [`not selected as context: ${review.unselected.join(", ")}`]
+                  : []),
+                ...(review.warnings ?? []),
+              ].join("\n"),
+            ),
+            el(
+              "p",
+              { class: "hint" },
+              "The harness rendered the diff itself; review it in the Patch panel.",
+            ),
+          )
+        : el("p", { class: "hint" }, "The local patch review is held for the accepted patch only."),
+    ],
+  );
+}
+
 function askCard(ask: ContextAsk, entry: AskEntry | undefined): HTMLElement {
   return el(
     "div",
@@ -455,6 +498,10 @@ function actionCard(
         turnId,
         state.response?.turnId === turnId ? state.patchReview : undefined,
       );
+    case "edit":
+    case "write":
+    case "delete":
+      return changeCard(action, state.response?.turnId === turnId ? state.patchReview : undefined);
     case "request_context":
       return card(
         "",

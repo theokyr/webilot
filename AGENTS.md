@@ -5,13 +5,13 @@ Webilot is a local-first TypeScript application with a terminal, an editor, and 
 ## Required Invariants
 
 - Preserve the strict `webilot/1` request and response schemas and reject unknown fields.
-- Bind every response to exactly one open turn by session ID, turn ID, and request digest, and judge it against that turn's own persisted request.
+- Bind every response to exactly one open turn — the one its `turnId` names, or the only open turn when it names none — require any session ID or request digest it carries to agree (a digest may be abbreviated to eight or more hex characters), and judge it against that turn's own persisted request.
 - Persist raw inbound text before parsing, repair, or turn binding is attempted, even when nothing binds.
 - Keep transport repair conservative, lexical, enumerated, and auditable.
-- Never invent missing fields, complete truncated JSON, or infer patch content.
+- Never complete truncated JSON or invent content. Identity fields a response omits are taken from the turn it bound to; a model-written diff is relocated by its own text, never rewritten.
 - Budget context as whole items. Do not truncate skills, source excerpts, envelopes, or a handoff.
-- Derive patch authorization only from selected source context. Instruction and evidence items authorize nothing.
-- Validate all patch actions together against path and file-count policy and with `git apply --check --whitespace=error-all` before activation.
+- Selection records what the model was shown. A change to an unselected path is allowed but must be flagged as unselected in review; Git metadata, ignored, generated, symlinked, non-text, and out-of-root paths are refused. Instruction and evidence items never count as selection.
+- Never apply a model-written coordinate. Apply every change action (`edit`, `write`, `delete`, `patch`) in order to an in-memory copy, render the one diff yourself, and validate it against path and file-count policy and with `git apply --check` before activation. Record every non-exact match; report introduced whitespace rather than refusing it.
 - Keep suggested commands inert. Never execute them automatically.
 - Require an explicit operator action to apply a patch.
 - Require a per-invocation, non-persistable operator approval of an exact argument vector before running any command, and invalidate the patch review afterwards.

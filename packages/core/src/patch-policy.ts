@@ -5,9 +5,11 @@ export interface PatchFacts {
   bytes: number;
   additions: number;
   deletions: number;
+  /** Changed paths no source selection named: allowed, and flagged for the operator's review. */
+  unselected: string[];
 }
 const unsupported =
-  /^(?:GIT binary patch|Binary files |similarity index |rename (?:from|to) |copy (?:from|to) |old mode |new mode |new file mode |deleted file mode )/m;
+  /^(?:GIT binary patch|Binary files |similarity index |rename (?:from|to) |copy (?:from|to) |old mode |new mode )/m;
 function diffPath(raw: string): string {
   const value = raw.split("\t", 1)[0]!;
   if (value === "/dev/null") return value;
@@ -80,17 +82,15 @@ export function inspectPatch(patch: string, allowedPaths: string[], maxFiles: nu
           suggestions: ["Every `--- a/<path>` line is followed immediately by `+++ b/<path>`."],
         });
       const fresh = diffPath(next.slice(4));
-      if (old === "/dev/null" || fresh === "/dev/null")
-        throw reject(
-          "policy",
-          "patch.unsupported_change",
-          "File creation and deletion are not authorized by protocol 1",
-          {
-            suggestions: [
-              "Patch only files that already exist and are authorized this turn. Propose a new file as a note action instead, and let the operator create it.",
-            ],
-          },
-        );
+      // Creation and deletion are named by /dev/null on one side; the other side is the path.
+      if (old === "/dev/null" && fresh === "/dev/null")
+        throw reject("policy", "patch.malformed_diff", "Both patch paths are /dev/null", {
+          suggestions: ["One side of a file header names the file."],
+        });
+      if (old === "/dev/null" || fresh === "/dev/null") {
+        paths.add(old === "/dev/null" ? fresh : old);
+        continue;
+      }
       if (old !== fresh)
         throw reject("policy", "patch.malformed_diff", "Old and new patch paths differ", {
           detail: { from: old, to: fresh },
@@ -180,16 +180,9 @@ export function inspectPatch(patch: string, allowedPaths: string[], maxFiles: nu
         ],
       },
     );
+  // Selection marks what the operator showed the model; it no longer gates what may change.
+  // Refused paths (Git metadata, ignored, generated, symlinked) are stopped before a diff exists.
   const allowed = new Set(allowedPaths.map(normalizeRepositoryPath));
-  for (const path of paths)
-    if (!allowed.has(path))
-      throw reject("policy", "patch.path_unauthorized", `Unauthorized patch path: ${path}`, {
-        detail: { path, allowedPaths: [...allowed] },
-        suggestions: [
-          allowed.size
-            ? `Only ${[...allowed].join(", ")} may be patched this turn. Patch one of those, or return status needs_context with a request_context file ask for ${path}.`
-            : `No path is authorized this turn. Return status needs_context with a request_context file ask for ${path}.`,
-        ],
-      });
-  return { paths: [...paths], bytes, additions, deletions };
+  const unselected = [...paths].filter((path) => !allowed.has(path));
+  return { paths: [...paths], bytes, additions, deletions, unselected };
 }

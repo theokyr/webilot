@@ -144,7 +144,7 @@ test("web session edits preserve the system prompt and structured source regions
       rev: number;
       snapshot: { systemPrompt: string };
     };
-    assert.match(created.snapshot.systemPrompt, /line annotation/);
+    assert.match(created.snapshot.systemPrompt, /never unified diffs/);
     const promptedResponse = await send("/api/session/system-prompt", {
       rev: created.rev,
       systemPrompt: "Keep hunk counts exact.",

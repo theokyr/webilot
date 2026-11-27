@@ -1,3 +1,4 @@
+import type { EditableFile } from "./edits/plan.js";
 import type {
   ContextItem,
   FileFingerprint,
@@ -40,6 +41,11 @@ export interface RepositoryPort {
   fingerprintPaths(root: string, paths: string[]): Promise<FileFingerprint[]>;
   /** Tracked and visible untracked files after repository-ignore and generated-directory policy. */
   listFiles(root: string): Promise<string[]>;
+  /**
+   * A path a response wants to change: its current text, or that it does not exist yet and may be
+   * created, or why it may not be changed at all (ignored, generated, symlinked, not a file).
+   */
+  readEditable(root: string, path: string): Promise<EditableFile>;
   /** Fixed-string only; a model-supplied regular expression is an unreviewable filter. */
   searchFixed(root: string, query: string, scope?: string): Promise<SearchHit[]>;
 }

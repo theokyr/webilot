@@ -17,13 +17,13 @@ The words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are normative.
 A conforming reimplementation MUST preserve:
 
 - the `webilot/1` request and response schemas;
-- exact binding of every response to one of the session's open turns by session ID, turn ID, and request digest;
+- binding of every response to exactly one of the session's open turns by turn ID, with any session ID or request digest it carries required to agree;
 - strict unknown-field rejection;
 - raw inbound evidence before parsing or repair;
 - conservative, enumerated transport repair;
 - whole-item context budgeting;
-- source-selection-derived patch authorization;
-- policy and `git apply --check --whitespace=error-all` validation before response activation;
+- source selection as the record of what the model was shown, with changes to unselected paths flagged rather than silent;
+- one harness-rendered diff per response, validated by path policy and `git apply --check` before response activation;
 - explicit operator action before patch application;
 - retryability of every open turn after a rejected response;
 - append-only event evidence and an atomically replaced state projection;
@@ -174,7 +174,7 @@ A request contains:
 
 The digest MUST be lowercase SHA-256 over the UTF-8 bytes of the request object before `requestDigest` is attached, serialized using the JSON Canonicalization Scheme defined by RFC 8785. Implementations MUST reject strings that cannot be represented as valid Unicode before canonicalization and MUST NOT apply an additional Unicode-normalization transform. The digest is a request correlation and replay-binding value, not a signature or proof that the outbound request was delivered without alteration.
 
-Allowed patch paths MUST derive solely from source selections included for the request. Instruction/skill context MUST NOT authorize a path. Labels and content MUST use repository-relative paths and MUST NOT disclose the absolute repository root.
+`allowedPaths` MUST derive solely from source selections included for the request; it records what the model was shown and marks every other changed path as unselected. Instruction/skill context MUST NOT count as selection. Labels and content MUST use repository-relative paths and MUST NOT disclose the absolute repository root.
 
 When enabled, the system prompt MUST be packed whole as a required priority-100 instruction context item labeled `system:operator`, MUST be covered by `requestDigest`, and MUST NOT authorize a patch path. It MUST be omitted when disabled. The reference default SHOULD remain thin and address transport- and diff-shape mistakes rather than duplicate the task or template. A browser adapter MUST NOT imply that request-level text has provider-granted system-role authority.
 
@@ -185,7 +185,7 @@ An allowed path MUST be taken from the selection that produced the context item.
 A response contains:
 
 - `protocol` and `kind: "response"`;
-- the three exact request identity fields;
+- `turnId`, naming the turn answered, and optionally `sessionId` and `requestDigest`, which MUST agree with it when present;
 - status;
 - summary;
 - an optional operator-facing `message`;
@@ -196,7 +196,10 @@ A response contains:
 
 Recovered action variants are:
 
-- `patch`, containing exactly `type`, `summary`, and `unifiedDiff`, where the latter is one complete standard unified diff;
+- `edit`, containing `type`, `path`, `summary`, and one to fifty `{find, replace}` pairs. Each `find` is text from the current file that MUST occur in it exactly once;
+- `write`, containing `type`, `path`, `summary`, and the file's complete new `content`. It creates a file or replaces one whole;
+- `delete`, containing `type`, `path`, and `summary`;
+- `patch`, containing exactly `type`, `summary`, and `unifiedDiff`. It is accepted for compatibility and read as find/replace pairs (§6.3.1); templates SHOULD teach `edit` instead;
 - `request_context`, containing no more than five typed asks. A `file` ask names a path and an optional line range. A `search` ask names a fixed string and an optional scope glob. The legacy untyped `{path, reason}` form remains accepted and MUST be normalized on receipt so previously persisted artifacts remain re-parseable;
 - `request_command`, containing an argument vector and a purpose. It carries no execution authority;
 - `compaction`, containing a durable session digest and the turn identifiers it claims to cover;
@@ -205,9 +208,15 @@ Recovered action variants are:
 
 A `needs_context` response MUST include a `request_context` or a `request_command` action. A `partial` response MUST have a non-empty continuation string and MAY contain only individually complete actions. After accepting `partial`, the next request built for that session MUST include the continuation verbatim as a complete priority-100 instruction context item labeled `continuation:<prior-turn-id>`; the projection and UI MUST show that it was included. It MUST NOT authorize patch paths. Partial JSON and partial unified diffs are always invalid.
 
-Multiple patch actions MUST be concatenated in action order and validated as one Git input. Each action's diff MUST be complete on its own, including its final newline, so that concatenation cannot fuse one action's last line onto the next action's header. Paths are parsed from diffs; a separate claimed-path field MUST NOT grant authorization.
+#### 6.3.1 Change Actions
 
-Hunk bodies MUST be consumed according to the line counts declared by their `@@` headers. Body content that resembles a file or hunk header is data, and counting or path extraction that prefix-matches across hunk boundaries misreports locally derived facts.
+A model is reliable at stating what text should change and unreliable at stating where: hunk counts drift, offsets go stale, and context bytes are re-typed rather than copied. The harness therefore never applies model-written coordinates. Every change action of a response — `edit`, `write`, `delete`, and `patch` — MUST be applied in action order, each to the result of the one before it, to an in-memory copy of the affected files, and the harness MUST render the one unified diff it then validates, reviews, and applies. Nothing in that diff is invented: every added byte comes from the model, and only positions and counts are computed.
+
+An `edit` MUST locate each `find` by the first of these tiers that finds any match: exact text; whole lines ignoring trailing whitespace; whole lines ignoring indentation, re-indenting the replacement by the matched indent; and, only when every line carries one, the same line tiers after removing a numbered-excerpt prefix such as `12 | `. Exactly one match MUST be applied; more than one MUST refuse with `edit.ambiguous` naming the lines; none MUST refuse with `edit.not_found`, which MAY name the most similar region as a pointer. A looser tier MUST NOT override a stricter tier that found several matches. Every non-exact tier used MUST be recorded on the patch review.
+
+A `patch` action MUST be read leniently: header counts are ignored, a hunk's context and removed lines become its `find` and its context and added lines its `replace`, matched as whole lines, and the hunk's old offset is consulted only for a hunk with no old lines. A context line that lost its leading space MAY be read as context, recorded as a repair. A removed line that begins with `--- ` is content unless a `+++ ` header line follows it. Binary, rename, copy, and mode changes remain unsupported.
+
+A file whose line breaks are all CRLF MUST stay CRLF whatever line endings the model used, and a file's final-newline state MUST be preserved unless the change itself replaces the last line.
 
 ### 6.4 Model-Initiated Asks
 
@@ -402,13 +411,13 @@ The engine MUST validate in this order:
 2. Decode the exact raw or fenced frame.
 3. Apply only allowed transport repairs and preserve the repaired candidate.
 4. Parse JSON.
-5. Bind session, turn, and request digest to exactly one open turn.
+5. Bind to exactly one open turn: the one the candidate's `turnId` names, or, when it names none, the only open turn. A session ID or request digest that is present MUST agree; a digest MAY be abbreviated to eight or more hexadecimal characters. The bound turn's own identity then replaces whatever the candidate carried, so the stored response is always fully identified.
 6. Load that turn's persisted request, recompute its canonical digest, and evaluate every subsequent constraint against it.
 7. Estimate the candidate's size against that request's `maxOutputTokens` using the configured estimator. An overrun MUST be reported to the operator and recorded in the evidence log; it MUST NOT refuse the candidate.
 8. Validate the strict response schema, including status/action relationships.
-9. Combine patch actions in order.
-10. Enforce patch paths and file-count policy from the bound request.
-11. Run Git's non-mutating apply check.
+9. Apply change actions in order to an in-memory copy and render the combined diff (§6.3.1).
+10. Enforce path refusal and file-count policy, and record which paths no selection named.
+11. Run Git's non-mutating apply check on the rendered diff.
 12. Resolve context and command asks locally and record their dispositions.
 13. Validate any compaction action's `coveredTurns` against the turn history actually supplied to that turn.
 14. Persist parsed response and patch artifacts as active only if every stage passes.
@@ -421,18 +430,19 @@ Every stage of this pipeline MUST refuse with a structured diagnostic as specifi
 
 ## 13. Patch Policy
 
-A patch MUST be a complete standard unified diff that the chosen parser and Git both accept. Every old and new path MUST normalize to an authorized repository-relative path. The policy MUST reject:
+The diff the policy judges is the one the harness rendered (§6.3.1). Every path MUST normalize to a repository-relative path. The policy MUST reject, with `patch.path_refused` where the path is the cause:
 
-- absolute paths;
-- traversal or paths outside the repository;
-- unsafe normalization;
-- paths absent from the request allowlist;
+- absolute paths, traversal, unsafe normalization, and paths reached through a symbolic link or resolving outside the repository;
+- any path with a `.git` component;
+- paths in generated directories, and paths the repository ignores;
+- symbolic links and anything that is not a regular UTF-8 text file;
 - more distinct files than `maxFiles`;
-- malformed file sections or incomplete hunks;
-- unsupported binary, rename, copy, or mode operations unless explicitly specified by a later protocol;
-- input that fails `git apply --check --whitespace=error-all`.
+- unsupported binary, rename, copy, or mode operations;
+- a rendered diff that fails `git apply --check`.
 
-Each of these refusals MUST carry its own enumerated code and the locally derived facts behind it — the authorized paths, the file count and its limit, the declared hunk counts, the Git coordinates — so the refusal is actionable without re-reading the diff.
+A path no source selection named is NOT refused. Selection records what the operator showed the model; it does not gate what may change. Such a path MUST be listed as `unselected` on the patch review and surfaced as a warning on receipt and in every review surface, and applying it still requires the explicit operator action of §14. Creating and deleting files is allowed on the same terms. Whitespace the change introduces MUST be reported on the review, not refused: a CR is trailing whitespace to Git, so refusing it would refuse every edit to a CRLF file.
+
+Each refusal MUST carry its own enumerated code and the locally derived facts behind it — the path and reason, the file count and its limit, the closest region for a find that did not match, the Git coordinates — so the refusal is actionable without re-reading the diff.
 
 All patch actions in one response are one policy unit. File counts MUST be based on distinct affected paths parsed from the combined diff, not the model's summary. A valid policy check is non-mutating.
 
@@ -552,7 +562,10 @@ Focused behavioral tests SHOULD cover at least:
 - multiple durable regions for one file with one deduplicated authorized path;
 - nested Git ignores, tracked ignored files, and mandatory generated-directory exclusions;
 - skill discovery, case handling, reload, budgeting, copying, and non-authorization;
-- combined patch actions, file counting, and Git check/application behavior;
+- combined change actions, file counting, and Git check/application behavior;
+- every edit match tier, ambiguity and not-found refusals, CRLF and final-newline preservation, and relocation of a model diff whose header counts and offsets are wrong;
+- rendered diffs that round-trip through `git apply`, and refusal of Git-metadata, ignored, generated, symlinked, and out-of-root paths;
+- binding by turn ID alone, abbreviated digests, a disagreeing digest refused, and inference only with exactly one open turn;
 - response-token and patch-byte ceilings, complete diff review, and apply-time fingerprint mismatch;
 - atomic activation and state replacement;
 - event hash-chain verification, projection mismatch recovery, and single-writer locking;

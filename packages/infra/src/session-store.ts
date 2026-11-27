@@ -16,6 +16,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import {
   canonicalize,
   DEFAULT_SYSTEM_PROMPT,
+  SUPERSEDED_SYSTEM_PROMPTS,
   MAX_SYSTEM_PROMPT_CHARS,
   sha256,
   type ReadEventsOptions,
@@ -276,6 +277,8 @@ export class SessionStore implements SessionStorePort {
       state.systemPrompt.length > MAX_SYSTEM_PROMPT_CHARS
     )
       throw new Error("Malformed session projection");
+    else if (SUPERSEDED_SYSTEM_PROMPTS.includes(state.systemPrompt))
+      state.systemPrompt = DEFAULT_SYSTEM_PROMPT;
     if (state.openTurns === undefined)
       // A pre-open-turn projection recorded its one outstanding request in activeRequest.
       state.openTurns = state.activeRequest

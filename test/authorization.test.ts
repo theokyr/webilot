@@ -6,9 +6,9 @@ import { diff, fixture, frame, reply } from "./helpers.js";
 import type { ProcessResult, RepositoryPort } from "../packages/core/src/ports.js";
 import { gitRepository } from "../packages/infra/src/git-repository.js";
 
-test("authorization uses the selection path, not the parsed display label", async () => {
+test("selection is recorded by the selection path, never the parsed display label", async () => {
   // A colon is legal in a POSIX filename, so "notes:draft.txt" splits into a real
-  // sibling file. Authorization must never be recovered from a display label.
+  // sibling file. What counts as selected must never be recovered from a display label.
   const { root, store, engine } = await fixture({
     "notes:draft.txt": "selected\n",
     notes: "never selected\n",
@@ -18,16 +18,19 @@ test("authorization uses the selection path, not the parsed display label", asyn
     await engine.addSelection({ path: "notes:draft.txt" });
     const { request } = await engine.buildRequest();
     assert.deepEqual(request.constraints.allowedPaths, ["notes:draft.txt"]);
-    await assert.rejects(
-      engine.receive(
-        frame(
-          reply(request, [
-            { type: "patch", summary: "p", unifiedDiff: diff("notes", "never selected", "PWNED") },
-          ]),
-        ),
+    // A change to a path nobody selected is allowed, but flagged for review, never silent.
+    const received = await engine.receive(
+      frame(
+        reply(request, [
+          { type: "patch", summary: "p", unifiedDiff: diff("notes", "never selected", "PWNED") },
+        ]),
       ),
-      /Unauthorized patch path: notes/,
     );
+    assert.deepEqual(engine.state.patchReview?.unselected, ["notes"]);
+    assert.ok(
+      received.warnings.some((w) => w.includes("notes") && w.includes("no source selection")),
+    );
+    // Nothing reaches the worktree without the explicit apply.
     assert.equal(await readFile(join(root, "notes"), "utf8"), "never selected\n");
   } finally {
     await store.release();
@@ -35,7 +38,7 @@ test("authorization uses the selection path, not the parsed display label", asyn
   }
 });
 
-test("a selected skill does not authorize a patch to its own file", async () => {
+test("a selected skill does not count as selecting its own file", async () => {
   const { root, store, engine } = await fixture({ "a.txt": "old\n" });
   try {
     const skill = join(root, ".github", "skills", "Testing");
@@ -46,20 +49,18 @@ test("a selected skill does not authorize a patch to its own file", async () => 
     await engine.addSelection({ path: "a.txt" });
     const { request } = await engine.buildRequest();
     assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
-    await assert.rejects(
-      engine.receive(
-        frame(
-          reply(request, [
-            {
-              type: "patch",
-              summary: "p",
-              unifiedDiff: diff(".github/skills/Testing/SKILL.md", "rules", "owned"),
-            },
-          ]),
-        ),
+    await engine.receive(
+      frame(
+        reply(request, [
+          {
+            type: "patch",
+            summary: "p",
+            unifiedDiff: diff(".github/skills/Testing/SKILL.md", "rules", "owned"),
+          },
+        ]),
       ),
-      /Unauthorized patch path/,
     );
+    assert.deepEqual(engine.state.patchReview?.unselected, [".github/skills/Testing/SKILL.md"]);
   } finally {
     await store.release();
     await rm(root, { recursive: true, force: true });
@@ -91,7 +92,7 @@ test("repeated selections of one file authorize that path exactly once", async (
   }
 });
 
-test("patch actions are combined in order and each must be complete", async () => {
+test("patch actions are combined in order, each read on its own", async () => {
   const { root, store, engine } = await fixture({ "a.txt": "old\n", "b.txt": "old\n" });
   try {
     await engine.setTask("t");
@@ -102,19 +103,16 @@ test("patch actions are combined in order and each must be complete", async () =
       { type: "patch" as const, summary: "a", unifiedDiff: diff("a.txt", "old", "new") },
       { type: "patch" as const, summary: "b", unifiedDiff: diff("b.txt", "old", "new") },
     ];
-    // A segment that lost its final newline would fuse onto the next header.
-    await assert.rejects(
-      engine.receive(
-        frame(
-          reply(request, [
-            { ...complete[0]!, unifiedDiff: complete[0]!.unifiedDiff.slice(0, -1) },
-            complete[1]!,
-          ]),
-        ),
+    // Each action is read separately, so a segment that lost its final newline can no longer
+    // fuse onto the next one's header; the harness renders the combined diff itself.
+    await engine.receive(
+      frame(
+        reply(request, [
+          { ...complete[0]!, unifiedDiff: complete[0]!.unifiedDiff.slice(0, -1) },
+          complete[1]!,
+        ]),
       ),
-      /Patch action is incomplete/,
     );
-    await engine.receive(frame(reply(request, complete)));
     assert.deepEqual(engine.state.patchReview?.paths, ["a.txt", "b.txt"]);
     assert.equal(engine.state.patchReview?.additions, 2);
     await engine.apply();
@@ -239,7 +237,7 @@ test("fingerprints are recorded before the Git check runs", async () => {
   }
 });
 
-test("an armed handoff cannot launder authorization for a path it names", async () => {
+test("an armed handoff never makes a path it names count as selected", async () => {
   const { root, store, engine } = await fixture({ "a.txt": "old\n", "b.txt": "old\n" });
   try {
     await engine.setTask("t");
@@ -259,18 +257,16 @@ test("an armed handoff cannot launder authorization for a path it names", async 
     const handoff = request.context.find((item) => item.label.startsWith("handoff:"));
     assert.equal(handoff?.kind, "evidence");
     assert.match(handoff!.content, /Files patched: b\.txt/);
-    // Evidence authorizes nothing; only the selected source item does.
+    // Evidence selects nothing; only the selected source item does, so b.txt is flagged.
     assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
-    await assert.rejects(
-      engine.receive(
-        frame(
-          reply(request, [
-            { type: "patch", summary: "p", unifiedDiff: diff("b.txt", "new", "owned") },
-          ]),
-        ),
+    await engine.receive(
+      frame(
+        reply(request, [
+          { type: "patch", summary: "p", unifiedDiff: diff("b.txt", "new", "owned") },
+        ]),
       ),
-      /Unauthorized patch path: b\.txt/,
     );
+    assert.deepEqual(engine.state.patchReview?.unselected, ["b.txt"]);
     assert.equal(await readFile(join(root, "b.txt"), "utf8"), "new\n");
   } finally {
     await store.release();

@@ -28,6 +28,23 @@ export interface PatchReview {
   deletions: number;
   fingerprints: FileFingerprint[];
   checkedAt: string;
+  /** Paths changed although no source selection named them. Allowed, but flagged for the operator. */
+  unselected?: string[];
+  created?: string[];
+  deleted?: string[];
+  /** How each edit was located when an exact match failed; enumerated and auditable. */
+  repairs?: EditRepair[];
+  /** Locally derived cautions about the computed diff, such as introduced trailing whitespace. */
+  warnings?: string[];
+}
+export type MatchTier =
+  "exact" | "trailing_whitespace" | "indentation" | "line_annotations" | "diff_anchor";
+export interface EditRepair {
+  path: string;
+  action: number;
+  edit: number;
+  tier: MatchTier;
+  line: number;
 }
 export interface OpenTurn {
   turnId: string;

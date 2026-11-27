@@ -23,9 +23,11 @@ test("every rejected candidate keeps its raw bytes and leaves the turn retryable
     // Bound but refused by patch policy: the turn artifact is written at binding, before any
     // policy stage can reject, so the attempt is recoverable under its own turn as well.
     const unauthorized = frame(
-      reply(request, [{ type: "patch", summary: "p", unifiedDiff: diff("b.txt", "old", "new") }]),
+      reply(request, [
+        { type: "edit", path: "a.txt", summary: "p", edits: [{ find: "absent", replace: "new" }] },
+      ]),
     );
-    await assert.rejects(engine.receive(unauthorized), /Unauthorized patch path: b\.txt/);
+    await assert.rejects(engine.receive(unauthorized), /Find text does not occur in a\.txt/);
     assert.equal(
       await readFile(join(turns, `${request.turnId}_response.raw.txt`), "utf8"),
       unauthorized,

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { diff, fixture, frame, reply } from "./helpers.js";
+import { fixture, frame, reply } from "./helpers.js";
 import { ProtocolRejection } from "../packages/core/src/rejection.js";
 import { rejectionSchema } from "../packages/domain/src/rejection.js";
 import type { SessionEvent } from "../packages/domain/src/session.js";
@@ -28,16 +28,17 @@ test("a policy refusal names its code, its facts, and the correction it is sure 
     const rejected = await refuse(
       engine,
       frame(
-        reply(request, [{ type: "patch", summary: "p", unifiedDiff: diff("b.txt", "old", "new") }]),
+        reply(request, [
+          { type: "edit", path: "b.txt", summary: "p", edits: [{ find: "new", replace: "x" }] },
+        ]),
       ),
     );
 
     assert.equal(rejected.stage, "policy");
-    assert.deepEqual(codes(rejected), ["patch.path_unauthorized"]);
-    assert.deepEqual(rejected.issues[0]!.detail, { path: "b.txt", allowedPaths: ["a.txt"] });
-    assert.match(rejected.issues[0]!.suggestions[0]!, /Only a\.txt may be patched this turn/);
-    // The message an operator reads is unchanged: the codes are additive, not a replacement.
-    assert.match(rejected.message, /Unauthorized patch path: b\.txt/);
+    assert.deepEqual(codes(rejected), ["edit.not_found"]);
+    assert.deepEqual(rejected.issues[0]!.detail, { path: "b.txt", action: 0, edit: 0 });
+    assert.match(rejected.issues[0]!.suggestions[0]!, /Copy find text verbatim/);
+    assert.match(rejected.message, /Find text does not occur in b\.txt/);
 
     // The turn stays open and retryable, and the stored diagnostic describes it.
     assert.deepEqual(
@@ -68,7 +69,7 @@ test("a policy refusal names its code, its facts, and the correction it is sure 
     const events = await store.readEvents(engine.state.sessionId);
     const refusal = events.filter((e: SessionEvent) => e.type === "response_rejected").at(-1);
     assert.equal(refusal?.stage, "policy");
-    assert.deepEqual(refusal?.codes, ["patch.path_unauthorized"]);
+    assert.deepEqual(refusal?.codes, ["edit.not_found"]);
     assert.equal(
       events.some((e: SessionEvent) => e.type === "rejection_disclosed"),
       true,
@@ -88,7 +89,9 @@ test("a refusal rides into the next request as evidence and is dropped once the 
     await refuse(
       engine,
       frame(
-        reply(first, [{ type: "patch", summary: "p", unifiedDiff: diff("b.txt", "old", "new") }]),
+        reply(first, [
+          { type: "edit", path: "b.txt", summary: "p", edits: [{ find: "new", replace: "x" }] },
+        ]),
       ),
     );
 
@@ -97,7 +100,7 @@ test("a refusal rides into the next request as evidence and is dropped once the 
     const next = (await engine.buildRequest()).request;
     const carried = next.context.find((item) => item.label === `rejection:${first.turnId}`);
     assert.equal(carried?.kind, "evidence");
-    assert.match(carried!.content, /patch\.path_unauthorized/);
+    assert.match(carried!.content, /edit\.not_found/);
     assert.match(carried!.content, /still open/);
     // Evidence never authorizes: the carried refusal names b.txt and must not widen the turn.
     assert.deepEqual(next.constraints.allowedPaths, ["a.txt"]);

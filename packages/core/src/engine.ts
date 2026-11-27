@@ -9,8 +9,10 @@ import { canonicalize, sha256 } from "./canonical.js";
 import { MAX_SYSTEM_PROMPT_CHARS, templates } from "./templates.js";
 import { decodeFrame, nearMisses, repairTransport } from "./transport.js";
 import { inspectPatch } from "./patch-policy.js";
+import { planChanges } from "./edits/plan.js";
 import {
   asRejection,
+  bindTurn,
   bindingRejection,
   frameRejection,
   gitRejection,
@@ -43,6 +45,7 @@ import {
 } from "./command-policy.js";
 import { disclosure as disclose, secretWarnings, type Disclosure } from "./disclosure.js";
 import {
+  isChangeAction,
   requestSchema,
   responseSchema,
   type ContextItem,
@@ -53,6 +56,7 @@ import type {
   AskEntry,
   Compaction,
   OpenTurn,
+  PatchReview,
   Refusal,
   RejectionEnvelope,
   SessionEvent,
@@ -757,16 +761,16 @@ export class Engine {
           nearMisses(decoded),
         );
       }
-      // Binding compares three untrusted strings against values the harness already holds, so it
-      // is total without the schema and an oversized candidate is refused before it is validated.
-      const claim = unknown as Record<string, unknown>;
-      bound = this.state.openTurns.find(
-        (t) =>
-          claim.sessionId === sessionId &&
-          claim.turnId === t.turnId &&
-          claim.requestDigest === t.requestDigest,
-      );
-      if (!bound) throw bindingRejection(claim, sessionId, this.state.openTurns);
+      // Binding compares untrusted strings against values the harness already holds, so it is
+      // total without the schema and an oversized candidate is refused before it is validated.
+      // The turn is what binds; a digest, when given, must agree, and may be abbreviated.
+      const claim = (unknown !== null && typeof unknown === "object" ? unknown : {}) as Record<
+        string,
+        unknown
+      >;
+      const binding = bindTurn(claim, sessionId, this.state.openTurns);
+      if (!binding) throw bindingRejection(claim, sessionId, this.state.openTurns);
+      bound = binding.turn;
       const turnId = bound.turnId;
       await this.store.artifact(sessionId, `${turnId}_response.raw.txt`, raw);
       if (repaired.repairs.length) {
@@ -801,41 +805,59 @@ export class Engine {
         warnings.push(
           `Response is about ${estimated} tokens against the ${budget} this turn asked for. It was accepted in full; raise --max-output-tokens if replies keep running long.`,
         );
-      const parsed = responseSchema.safeParse(unknown);
+      // The identity the harness bound is the identity the response is judged and stored under.
+      if (binding.notice) warnings.push(binding.notice);
+      const parsed = responseSchema.safeParse({
+        ...claim,
+        sessionId,
+        turnId: bound.turnId,
+        requestDigest: bound.requestDigest,
+      });
       if (!parsed.success) throw schemaRejection(parsed.error);
       const response = parsed.data;
-      const patch = response.actions
-        .filter((a) => a.type === "patch")
-        .map((a) => {
-          // Concatenating a diff that lost its final newline would fuse its last line
-          // onto the next action's header, so each segment must be complete on its own.
-          if (!a.unifiedDiff.endsWith("\n"))
-            throw reject(
-              "policy",
-              "patch.incomplete",
-              "Patch action is incomplete: missing final newline",
-              {
-                suggestions: [
-                  "End every unifiedDiff string with a \\n escape. Several patch actions are concatenated in order, so a diff missing its last newline would fuse onto the next one.",
-                ],
-              },
-            );
-          return a.unifiedDiff;
-        })
-        .join("");
-      let review;
-      if (patch) {
-        const facts = inspectPatch(
-          patch,
-          request.constraints.allowedPaths,
-          request.constraints.maxFiles,
+      // Every change action, in order, becomes one diff the harness renders itself. The model
+      // names text to change; it never has to produce hunk coordinates or context bytes.
+      const changes = response.actions.flatMap((action, index) =>
+        isChangeAction(action) ? [{ index, action }] : [],
+      );
+      let patch = "";
+      let review: PatchReview | undefined;
+      let relocated: string[] = [];
+      if (changes.length) {
+        const plan = await planChanges(changes, (path) =>
+          this.repository.readEditable(this.root, path),
         );
-        // Fingerprint before the check so the recorded evidence cannot describe a
-        // state the check never saw.
-        const fingerprints = await this.repository.fingerprintPaths(this.root, facts.paths);
-        const checked = await this.repository.checkPatch(this.root, patch);
-        if (checked.code) throw gitRejection(checked.code, checked.stderr);
-        review = { ...facts, fingerprints, checkedAt: new Date().toISOString() };
+        patch = plan.diff;
+        if (!patch)
+          warnings.push(
+            "The response's edits leave every file unchanged; there is no patch to review.",
+          );
+        relocated = plan.diffRepairs;
+        if (patch) {
+          const facts = inspectPatch(
+            patch,
+            request.constraints.allowedPaths,
+            request.constraints.maxFiles,
+          );
+          // Fingerprint before the check so the recorded evidence cannot describe a
+          // state the check never saw.
+          const fingerprints = await this.repository.fingerprintPaths(this.root, facts.paths);
+          const checked = await this.repository.checkPatch(this.root, patch);
+          if (checked.code) throw gitRejection(checked.code, checked.stderr);
+          review = {
+            ...facts,
+            fingerprints,
+            checkedAt: new Date().toISOString(),
+            created: plan.created,
+            deleted: plan.deleted,
+            repairs: plan.repairs,
+            warnings: plan.warnings,
+          };
+          if (facts.unselected.length)
+            warnings.push(
+              `The patch changes ${facts.unselected.join(", ")}, which no source selection named. Review it before applying.`,
+            );
+        }
       }
       // Reading a generated label to police a claim can only refuse one, never authorize one.
       const supplied = request.context.flatMap((x) =>
@@ -898,6 +920,9 @@ export class Engine {
         resolvedStale,
         patchPaths: review?.paths ?? [],
       });
+      // Lexical leniencies used to read a model-written diff, recorded only once it was admitted.
+      if (relocated.length)
+        await this.store.commit(this.state, { type: "diff_relocated", turnId, repairs: relocated });
       // Evented after acceptance so the log records an overrun that was admitted, not one refused.
       if (overBudget)
         await this.store.commit(this.state, {

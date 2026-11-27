@@ -2,14 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { inspectPatch } from "../packages/core/src/patch-policy.js";
 const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
-test("patch facts derive from diff and enforce authorization", () => {
+test("patch facts derive from diff and flag unselected paths", () => {
   assert.deepEqual(inspectPatch(patch, ["a.txt"], 1), {
     paths: ["a.txt"],
     bytes: patch.length,
     additions: 1,
     deletions: 1,
+    unselected: [],
   });
-  assert.throws(() => inspectPatch(patch, ["b.txt"], 1), /Unauthorized/);
+  assert.deepEqual(inspectPatch(patch, ["b.txt"], 1).unselected, ["a.txt"]);
 });
 test("rejects incomplete and unsupported operations", () => {
   assert.throws(() => inspectPatch(patch.slice(0, -1), ["a.txt"], 1), /incomplete/);
@@ -33,6 +34,7 @@ test("hunk bodies are consumed by declared counts, not by prefix matching", () =
     bytes: Buffer.byteLength(nested),
     additions: 2,
     deletions: 2,
+    unselected: [],
   });
 });
 test("rejects hunks whose body does not match the declared counts", () => {
@@ -49,9 +51,13 @@ test("enforces the combined patch byte ceiling", () => {
   assert.ok(Buffer.byteLength(huge) > 131072);
   assert.throws(() => inspectPatch(huge, ["a.txt"], 1), /131,072 byte limit/);
 });
-test("rejects creation, deletion, and traversal outside the repository", () => {
-  const created = "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+new\n";
-  assert.throws(() => inspectPatch(created, ["a.txt"], 1), /creation and deletion/);
+test("reads creation and deletion, and rejects traversal outside the repository", () => {
+  const created =
+    "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+new\n";
+  assert.deepEqual(inspectPatch(created, ["a.txt"], 1).paths, ["n.txt"]);
+  const deleted =
+    "diff --git a/a.txt b/a.txt\ndeleted file mode 100644\n--- a/a.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+  assert.deepEqual(inspectPatch(deleted, ["a.txt"], 1).paths, ["a.txt"]);
   const escape = patch
     .replaceAll("a/a.txt", "a/../../etc/passwd")
     .replaceAll("b/a.txt", "b/../../etc/passwd");

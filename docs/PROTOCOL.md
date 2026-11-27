@@ -88,9 +88,9 @@ Skills use the existing context-item schema and do not version or extend the env
 
 ## Response
 
-The model returns the identity fields exactly and includes every required top-level field: `protocol`, `kind`, `sessionId`, `turnId`, `requestDigest`, `status`, `summary`, `actions`, and `continuation`. One optional field is defined: `message`, up to 4,000 characters of prose addressed to the operator — the sentence that would accompany a question, a caveat, or a hand-back. `summary` stays the one-line headline; `message` is what a chat client renders as the model speaking. It is untrusted model text, it authorizes nothing, and it is shown as chat rather than as a harness statement. Every other unknown field is invalid.
+The model names the turn it answers with `turnId` and includes `protocol`, `kind`, `status`, `summary`, `actions`, and `continuation`. `sessionId` and `requestDigest` are optional; when present they must agree with the turn, and a digest may be abbreviated to its first eight or more hexadecimal characters. A response that names no turn binds when exactly one turn is open, and the operator is told it was inferred. The harness stores every accepted response under the bound turn's full identity. One optional field is defined: `message`, up to 4,000 characters of prose addressed to the operator — the sentence that would accompany a question, a caveat, or a hand-back. `summary` stays the one-line headline; `message` is what a chat client renders as the model speaking. It is untrusted model text, it authorizes nothing, and it is shown as chat rather than as a harness statement. Every other unknown field is invalid.
 
-Patch actions contain exactly `type`, `summary`, and `unifiedDiff`; paths are derived from the diff. JSON serialization represents actual diff line breaks as `\n` escapes. It must not double-escape them into literal backslash characters. Every hunk header contains ranges such as `@@ -1,3 +1,4 @@`, and its declared line counts must match the hunk body. Each action's diff must end with a final newline, including when a response carries several of them.
+Files change through `edit`, `write`, and `delete` actions. The model says what text to change, and the harness locates it, renders the unified diff, and validates that diff with Git; a model never writes hunk headers or counts. See [Change Actions](#change-actions).
 
 The preferred response is wrapped in a single code block whose opening line is exactly three backticks followed by `json`, and whose closing line is exactly three backticks. The same object may instead be returned as raw JSON with no fence:
 
@@ -107,9 +107,10 @@ The preferred response is wrapped in a single code block whose opening line is e
   "message": "I kept the reducer pure and moved the scroll into the view; say if you would rather it stayed in the handler.",
   "actions": [
     {
-      "type": "patch",
+      "type": "edit",
+      "path": "src/review.ts",
       "summary": "Select and scroll to the next pending item.",
-      "unifiedDiff": "diff --git a/src/review.ts b/src/review.ts\n--- a/src/review.ts\n+++ b/src/review.ts\n@@ -1,3 +1,4 @@\n context\n-old\n+new\n context\n"
+      "edits": [{ "find": "  approve(item);\n", "replace": "  approve(item);\n  selectNext();\n" }]
     },
     {
       "type": "suggest_command",
@@ -124,7 +125,10 @@ The preferred response is wrapped in a single code block whose opening line is e
 
 Allowed action types are:
 
-- `patch`: one complete standard unified diff;
+- `edit`: up to fifty `{find, replace}` pairs against one file;
+- `write`: a file's complete new content, creating it or replacing it whole;
+- `delete`: removes one file;
+- `patch`: a unified diff, accepted for compatibility and relocated by its text;
 - `request_context`: up to five typed asks (`file` or `search`) with reasons;
 - `request_command`: an argument vector the operator may run for its output; never self-executing;
 - `compaction`: a durable session digest with the turns it claims to cover;
@@ -133,9 +137,24 @@ Allowed action types are:
 
 `needs_context` status requires a `request_context` or a `request_command` action. `partial` requires a continuation string and may contain only complete actions. Partial JSON and partial patches are invalid.
 
-Receiving an envelope does not complete or advance a turn. A patch response is accepted only after all patch actions are combined in action order and the resulting Git input passes request path and file-count policy plus `git apply --check --whitespace=error-all`. A rejected candidate leaves every open turn unchanged, so a corrected response repeats the same identity fields. `/check` repeats validation for an already accepted active patch; it is not the first malformed-patch gate.
+Receiving an envelope does not complete or advance a turn. A response that changes files is accepted only after every change action is applied in order to an in-memory copy and the diff the harness renders from it passes path and file-count policy plus `git apply --check`. A rejected candidate leaves every open turn unchanged, so a corrected response repeats the same identity fields. `/check` repeats validation for an already accepted active patch; it is not the first malformed-patch gate.
 
 A response may answer any turn the harness still lists as open, not only the newest. The harness names the open turns in its rejection diagnostic when nothing matches. Answering an older turn is accepted, reported as a stale resolution, and judged against that turn's own constraints.
+
+### Change Actions
+
+```json
+{ "type": "edit", "path": "src/review.ts", "summary": "Advance after approval.",
+  "edits": [{ "find": "  approve(item);\n", "replace": "  approve(item);\n  selectNext();\n" }] }
+{ "type": "write", "path": "src/next.ts", "summary": "New helper.", "content": "export const next = 1;\n" }
+{ "type": "delete", "path": "src/legacy.ts", "summary": "Unused since the refactor." }
+```
+
+Each `find` is copied from the current file and must occur in it exactly once; a few distinctive lines are enough. The harness tries an exact match first, then whole lines ignoring trailing whitespace, then whole lines ignoring indentation (re-indenting the replacement to match), and finally the same after removing a `12 | ` excerpt prefix if every line carries one. The first tier that finds anything decides: one match is applied, several are refused as `edit.ambiguous` with their line numbers, none is refused as `edit.not_found` with the closest region as a pointer. Every loose match is listed on the review. Edits to one file apply in order, each to the result of the one before, and later actions see earlier ones.
+
+A `patch` action's unified diff is read the same way: each hunk's context and `-` lines are what to find, and its context and `+` lines the replacement. Header counts are ignored and offsets are consulted only for a hunk with no old lines, so a diff with drifted counts or stale line numbers still applies when its text is right.
+
+Paths are repository-relative. A path no source selection named may still be changed; it is flagged as unselected for the operator's review. Git metadata, ignored and generated paths, symbolic links, and non-text files are refused with `patch.path_refused`. CRLF files stay CRLF, and introduced trailing whitespace is reported rather than refused.
 
 ### Context Asks
 
@@ -207,7 +226,7 @@ Each entry in `errors` carries an enumerated `code`, the harness's own sentence,
 | `binding` | `binding.identity_missing`, `binding.session_mismatch`, `binding.turn_not_open`, `binding.digest_mismatch`, `binding.no_open_turns` |
 | `budget` | `budget.output_tokens_exceeded` (retired; never emitted) |
 | `schema` | `schema.unknown_field`, `schema.missing_field`, `schema.invalid_value`, `schema.invalid_combination` |
-| `policy` | `patch.incomplete`, `patch.malformed_diff`, `patch.hunk_counts_mismatch`, `patch.unsupported_change`, `patch.path_unauthorized`, `patch.file_count_exceeded`, `patch.size_exceeded`, `patch.empty`, `compaction.turn_not_supplied` |
+| `policy` | `edit.not_found`, `edit.ambiguous`, `edit.invalid`, `patch.path_refused`, `patch.malformed_diff`, `patch.unsupported_change`, `patch.file_count_exceeded`, `patch.size_exceeded`, `patch.empty`, `compaction.turn_not_supplied`; retired and never emitted: `patch.incomplete`, `patch.hunk_counts_mismatch`, `patch.path_unauthorized` |
 | `git` | `git.apply_failed` |
 | `harness` | `harness.request_unreadable`, `harness.internal` |
 
@@ -236,7 +255,7 @@ Response capacity and protocol overhead are reserved before tasks, skills, and s
 
 ## Safety Policy
 
-Patch and command actions are inert. Patches must remain within authorized repository paths, obey the independent file-count limit, parse as unified diffs, and pass Git validation. Commands are suggestions only. Existing worktree changes are neither restored nor stashed.
+Patch and command actions are inert. Changes must stay inside the repository on editable paths, obey the independent file-count limit, and pass Git validation of the diff the harness renders; paths outside the selection are flagged for review. Commands are suggestions only. Existing worktree changes are neither restored nor stashed.
 
 `request_command` never executes automatically, never from a stored approval, and running one invalidates any pending patch review. Webilot does not sandbox: a command an operator approves runs with the operator's own privileges and can read the whole repository.
 

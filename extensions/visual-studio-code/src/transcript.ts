@@ -196,31 +196,75 @@ export function actionCards(
   applied: boolean,
 ): ActionCardView[] {
   const turnId = response.turnId;
+  const firstChange = response.actions.findIndex(
+    (action) =>
+      action.type === "patch" ||
+      action.type === "edit" ||
+      action.type === "write" ||
+      action.type === "delete",
+  );
   return response.actions.map((action, index) => {
     switch (action.type) {
-      case "patch": {
-        const stats = diffStats(action.unifiedDiff);
+      case "patch":
+      case "edit":
+      case "write":
+      case "delete": {
+        // The harness renders one diff from every change action of a turn and reviews that, so
+        // the first change card carries it; the model's own diff is shown only where no review is held.
         const review = activeReviewedTurn === turnId ? state.patchReview : undefined;
+        const first = index === firstChange;
+        const reviewed = first && review && state.activePatch ? state.activePatch : undefined;
+        const shown = reviewed ?? (action.type === "patch" ? action.unifiedDiff : undefined);
+        const stats = shown ? diffStats(shown) : undefined;
+        const target =
+          action.type === "patch"
+            ? `${stats?.files ?? 0} file(s)`
+            : action.type === "edit"
+              ? `${action.path} · ${action.edits.length} edit(s)`
+              : action.path;
         return {
           ...card(
-            "patch",
+            action.type === "patch" ? "patch" : action.type,
             [
-              `${stats.files} file(s) · +${stats.additions} −${stats.deletions}`,
-              applied
-                ? "applied to the worktree"
-                : review
-                  ? "verified locally"
-                  : "no local patch review is held for this turn",
+              stats ? `${target} · +${stats.additions} −${stats.deletions}` : target,
+              ...(first
+                ? [
+                    applied
+                      ? "applied to the worktree"
+                      : review
+                        ? "verified locally"
+                        : "no local patch review is held for this turn",
+                  ]
+                : []),
             ],
             [
               chat("summary", action.summary),
-              ...(review ? [local("verified paths", review.paths.join("\n"))] : []),
+              ...(first && review ? [local("verified paths", review.paths.join("\n"))] : []),
+              ...(first && review?.unselected?.length
+                ? [
+                    local(
+                      "not selected as context",
+                      `${review.unselected.join("\n")}\nThe model changed these without being shown them. Review before applying.`,
+                    ),
+                  ]
+                : []),
+              ...(first && review?.repairs?.length
+                ? [
+                    local(
+                      "located loosely",
+                      review.repairs
+                        .map((r) => `${r.path}:${r.line} edit ${r.edit} · ${r.tier.replaceAll("_", " ")}`)
+                        .join("\n"),
+                    ),
+                  ]
+                : []),
+              ...(first && review?.warnings?.length ? [local("warnings", review.warnings.join("\n"))] : []),
             ],
           ),
-          diff: diffLines(action.unifiedDiff),
+          diff: shown ? diffLines(shown) : [],
           // An applied patch retires its buttons: the worktree already contains the change, so
           // the preview would stage patched files and git would rightly refuse the re-apply.
-          offerApply: Boolean(review) && !applied,
+          offerApply: first && Boolean(review) && !applied,
         };
       }
       case "request_context": {

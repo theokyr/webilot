@@ -39,6 +39,32 @@ const patchAction = strict({
   summary: z.string(),
   unifiedDiff: z.string().min(1),
 });
+/**
+ * Edits name the text to change instead of its coordinates. The harness locates each `find` in
+ * the current file, computes the unified diff itself, and validates that diff exactly as it would
+ * a model-written one, so a model never has to count hunk lines or reproduce context bytes.
+ */
+export const EDITS_PER_ACTION = 50;
+const editAction = strict({
+  type: z.literal("edit"),
+  path: z.string().min(1),
+  summary: z.string(),
+  edits: z
+    .array(strict({ find: z.string().min(1), replace: z.string() }))
+    .min(1)
+    .max(EDITS_PER_ACTION),
+});
+const writeAction = strict({
+  type: z.literal("write"),
+  path: z.string().min(1),
+  summary: z.string(),
+  content: z.string(),
+});
+const deleteAction = strict({
+  type: z.literal("delete"),
+  path: z.string().min(1),
+  summary: z.string(),
+});
 const askFile = strict({
   ask: z.literal("file"),
   path: z.string().min(1),
@@ -89,6 +115,9 @@ const noteAction = strict({
 });
 export const actionSchema = z.discriminatedUnion("type", [
   patchAction,
+  editAction,
+  writeAction,
+  deleteAction,
   requestContextAction,
   requestCommandAction,
   compactionAction,
@@ -141,6 +170,17 @@ export type ResponseEnvelope = z.infer<typeof responseSchema>;
 export type ContextItem = z.infer<typeof contextItemSchema>;
 export type ResponseAction = z.infer<typeof actionSchema>;
 export type ContextAsk = z.infer<typeof contextAsk>;
+export type PatchAction = z.infer<typeof patchAction>;
+export type EditAction = z.infer<typeof editAction>;
+export type WriteAction = z.infer<typeof writeAction>;
+export type DeleteAction = z.infer<typeof deleteAction>;
+/** Every action that changes files; the harness turns them, in order, into one checked diff. */
+export type ChangeAction = PatchAction | EditAction | WriteAction | DeleteAction;
+export const isChangeAction = (action: ResponseAction): action is ChangeAction =>
+  action.type === "patch" ||
+  action.type === "edit" ||
+  action.type === "write" ||
+  action.type === "delete";
 export type RequestContextAction = z.infer<typeof requestContextAction>;
 export type RequestCommandAction = z.infer<typeof requestCommandAction>;
 export type CompactionAction = z.infer<typeof compactionAction>;

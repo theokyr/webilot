@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { lstat, readFile, readlink } from "node:fs/promises";
-import { resolve } from "node:path";
+import { lstat, readFile, readlink, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { FileFingerprint } from "@webilot/domain";
 import {
   normalizeSearchScope,
   sha256,
+  type EditableFile,
   type ProcessResult,
   type RepositoryPort,
   type SearchHit,
@@ -47,11 +48,74 @@ export async function inspectRepository(
     dirty: Boolean(status.stdout),
   };
 }
+// The harness renders every diff it checks, so whitespace in it is the model's content, not a
+// transport defect. Refusing it would reject CRLF files outright (a CR is "trailing whitespace")
+// and Markdown hard breaks; introduced trailing whitespace is reported in review instead.
 export async function checkPatch(root: string, patch: string): Promise<ProcessResult> {
-  return git(root, ["apply", "--check", "--whitespace=error-all", "-"], patch);
+  return git(root, ["apply", "--check", "--whitespace=nowarn", "-"], patch);
 }
 export async function applyPatch(root: string, patch: string): Promise<ProcessResult> {
-  return git(root, ["apply", "--whitespace=error-all", "-"], patch);
+  return git(root, ["apply", "--whitespace=nowarn", "-"], patch);
+}
+const within = (root: string, actual: string): boolean => {
+  const rel = relative(root, actual);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+};
+/** The nearest existing ancestor directory, resolved, so a new path cannot be created through a symlink out of the root. */
+async function existingAncestor(path: string): Promise<string> {
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    try {
+      return await realpath(dir);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT" || dirname(dir) === dir) throw e;
+    }
+  }
+}
+export async function readEditable(root: string, path: string): Promise<EditableFile> {
+  if (!isIndexablePath(path)) return { status: "refused", reason: "generated directory" };
+  const rootReal = await realpath(root);
+  const absolute = resolve(rootReal, ...path.split("/"));
+  let info;
+  try {
+    info = await lstat(absolute);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  if (!info) {
+    if (!within(rootReal, await existingAncestor(absolute)))
+      return { status: "refused", reason: "outside the repository" };
+    const ignored = await git(rootReal, ["check-ignore", "-q", "--no-index", "--", path]);
+    if (ignored.code === 0) return { status: "refused", reason: "ignored by the repository" };
+    return { status: "missing" };
+  }
+  if (info.isSymbolicLink()) return { status: "refused", reason: "symbolic link" };
+  if (!info.isFile()) return { status: "refused", reason: "not a regular file" };
+  if (!within(rootReal, await realpath(absolute)))
+    return { status: "refused", reason: "outside the repository" };
+  const listed = await git(rootReal, [
+    "ls-files",
+    "-co",
+    "--exclude-standard",
+    "-z",
+    "--",
+    `:(literal)${path}`,
+  ]);
+  const tracked = await git(rootReal, [
+    "ls-files",
+    "--cached",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    `:(literal)${path}`,
+  ]);
+  if (!listed.stdout.split("\0").includes(path) || tracked.stdout.split("\0").includes(path))
+    return { status: "refused", reason: "ignored by the repository" };
+  const bytes = await readFile(absolute);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes))
+    return { status: "refused", reason: "not UTF-8 text" };
+  return { status: "existing", text, mode: info.mode & 0o111 ? "100755" : "100644" };
 }
 export async function fingerprintPaths(root: string, paths: string[]): Promise<FileFingerprint[]> {
   const out: FileFingerprint[] = [];
@@ -177,5 +241,6 @@ export const gitRepository: RepositoryPort = {
   applyPatch,
   fingerprintPaths,
   listFiles,
+  readEditable,
   searchFixed,
 };

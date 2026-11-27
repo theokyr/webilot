@@ -60,6 +60,11 @@ export const REJECTION_CODES = [
   "patch.file_count_exceeded",
   "patch.size_exceeded",
   "patch.empty",
+  "patch.path_refused",
+  // edit
+  "edit.not_found",
+  "edit.ambiguous",
+  "edit.invalid",
   "compaction.turn_not_supplied",
   // git
   "git.apply_failed",

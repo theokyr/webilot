@@ -40,6 +40,9 @@ export type ContextAsk =
 
 export type ResponseAction =
   | { type: "patch"; summary: string; unifiedDiff: string }
+  | { type: "edit"; path: string; summary: string; edits: { find: string; replace: string }[] }
+  | { type: "write"; path: string; summary: string; content: string }
+  | { type: "delete"; path: string; summary: string }
   | { type: "request_context"; requests: ContextAsk[] }
   | {
       type: "request_command";
@@ -116,6 +119,11 @@ export interface PatchReview {
   deletions: number;
   fingerprints: FileFingerprint[];
   checkedAt: string;
+  unselected?: string[];
+  created?: string[];
+  deleted?: string[];
+  repairs?: { path: string; action: number; edit: number; tier: string; line: number }[];
+  warnings?: string[];
 }
 export interface AskEntry {
   id: string;

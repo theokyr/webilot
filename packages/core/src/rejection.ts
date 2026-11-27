@@ -144,9 +144,43 @@ export function parseRejection(
   );
 }
 
+const DIGEST_PREFIX = 8;
+const digestAgrees = (claimed: unknown, turn: OpenTurn): boolean =>
+  claimed === undefined ||
+  (typeof claimed === "string" &&
+    claimed.length >= DIGEST_PREFIX &&
+    /^[a-f0-9]+$/.test(claimed) &&
+    turn.requestDigest.startsWith(claimed));
+
 /**
- * Binding failed. The claim is compared field by field against turns the harness already holds,
- * so the correction is always exact: identity fields are copied, never composed.
+ * Which open turn a candidate answers. The turn id is what binds; `requestDigest` is optional
+ * and, when present, must agree with the bound turn (an abbreviation of at least eight hex
+ * characters is accepted). A candidate naming no turn binds only when exactly one is open.
+ * Every value compared is untrusted, and every value returned is the harness's own.
+ */
+export function bindTurn(
+  claim: Record<string, unknown>,
+  sessionId: string,
+  openTurns: OpenTurn[],
+): { turn: OpenTurn; notice?: string } | undefined {
+  if (claim.sessionId !== undefined && claim.sessionId !== sessionId) return undefined;
+  if (typeof claim.turnId === "string") {
+    const turn = openTurns.find((t) => t.turnId === claim.turnId);
+    return turn && digestAgrees(claim.requestDigest, turn) ? { turn } : undefined;
+  }
+  if (claim.turnId !== undefined) return undefined;
+  const candidates = openTurns.filter((t) => digestAgrees(claim.requestDigest, t));
+  if (claim.requestDigest !== undefined && candidates.length === 1) return { turn: candidates[0]! };
+  if (claim.requestDigest === undefined && openTurns.length === 1)
+    return {
+      turn: openTurns[0]!,
+      notice: `The response named no turn; it was bound to ${openTurns[0]!.turnId}, the only open one.`,
+    };
+  return undefined;
+}
+
+/**
+ * Binding failed. Each case quotes the values the harness holds, so the correction is exact.
  */
 export function bindingRejection(
   claim: Record<string, unknown>,
@@ -165,49 +199,48 @@ export function bindingRejection(
         "Every turn of this session is resolved, discarded, or expired. Nothing can be answered until the operator builds a new request.",
       ],
     });
+  if (claim.sessionId !== undefined && claim.sessionId !== sessionId)
+    return reject("binding", "binding.session_mismatch", message, {
+      detail: {
+        expectedSessionId: sessionId,
+        receivedSessionId: String(claim.sessionId),
+        openTurns: open,
+      },
+      suggestions: [
+        `This session is ${sessionId}. Answer the request that was actually pasted into this chat, copying its sessionId exactly, or omit sessionId.`,
+      ],
+    });
   const claimedTurn = typeof claim.turnId === "string" ? claim.turnId : undefined;
   const claimedDigest = typeof claim.requestDigest === "string" ? claim.requestDigest : undefined;
-  if (
-    typeof claim.sessionId !== "string" ||
-    claimedTurn === undefined ||
-    claimedDigest === undefined
-  )
+  if (claimedTurn === undefined && claimedDigest === undefined)
     return reject("binding", "binding.identity_missing", message, {
       detail: { openTurns: open },
       suggestions: [
-        "Copy sessionId, turnId, and requestDigest from the request verbatim; all three are required strings.",
+        `Several turns are open (${open.join(", ")}). Name the one you are answering by copying its turnId from the request.`,
       ],
     });
-  if (claim.sessionId !== sessionId)
-    return reject("binding", "binding.session_mismatch", message, {
-      detail: { expectedSessionId: sessionId, receivedSessionId: claim.sessionId, openTurns: open },
-      suggestions: [
-        `This session is ${sessionId}. Answer the request that was actually pasted into this chat, copying its sessionId exactly.`,
-      ],
-    });
-  const sameTurn = openTurns.find((t) => t.turnId === claimedTurn);
+  const sameTurn = claimedTurn && openTurns.find((t) => t.turnId === claimedTurn);
   if (sameTurn)
     return reject("binding", "binding.digest_mismatch", message, {
       detail: {
-        turnId: claimedTurn,
+        turnId: sameTurn.turnId,
         expectedRequestDigest: sameTurn.requestDigest,
-        receivedRequestDigest: claimedDigest,
+        receivedRequestDigest: claimedDigest ?? "",
       },
       suggestions: [
-        `Turn ${claimedTurn} is open but its digest differs. Copy requestDigest exactly: ${sameTurn.requestDigest}.`,
-        "A digest is never recomputed or abbreviated; it is copied character for character from the request.",
+        `Turn ${sameTurn.turnId} is open but the requestDigest given does not belong to it. Copy it exactly (${sameTurn.requestDigest}) or omit it.`,
       ],
     });
-  const byDigest = openTurns.find((t) => t.requestDigest === claimedDigest);
+  const byDigest = claimedDigest && openTurns.find((t) => digestAgrees(claimedDigest, t));
   return reject("binding", "binding.turn_not_open", message, {
-    detail: { receivedTurnId: claimedTurn, openTurns: open },
+    detail: { receivedTurnId: claimedTurn ?? "", openTurns: open },
     suggestions: byDigest
       ? [
-          `That digest belongs to open turn ${byDigest.turnId}, not ${claimedTurn}. Copy turnId exactly: ${byDigest.turnId}.`,
+          `That digest belongs to open turn ${byDigest.turnId}, not ${claimedTurn ?? "the one named"}. Copy turnId exactly: ${byDigest.turnId}.`,
         ]
       : [
-          `Turn ${claimedTurn} is not open: it was already answered, discarded, or expired. Open turns are ${open.join(", ")}.`,
-          "Answer one of the open turns by copying its identity fields, or wait for the operator to build a new request.",
+          `Turn ${claimedTurn ?? "(none)"} is not open: it was already answered, discarded, or expired. Open turns are ${open.join(", ")}.`,
+          "Answer one of the open turns by copying its turnId, or wait for the operator to build a new request.",
         ],
   });
 }
