@@ -355,7 +355,7 @@ test("the host fingerprint covers exactly the commands and queries the host acce
   assert.deepEqual(accepted(commandSchema), [...COMMAND_TYPES].sort());
   assert.deepEqual(accepted(querySchema), [...QUERY_TYPES].sort());
   const { HOST_PROTOCOL } = await import("../packages/host/src/discovery.js");
-  assert.match(HOST_PROTOCOL, /^3:[0-9a-f]{8}$/);
+  assert.match(HOST_PROTOCOL, /^4:[0-9a-f]{8}$/);
 });
 
 test("a refused command reads as one sentence, not a schema dump", async () => {
@@ -466,4 +466,64 @@ test("files from another repository or a plain folder attach as read-only refere
     await rm(other, { recursive: true, force: true });
     await rm(plain, { recursive: true, force: true });
   }
+});
+
+test("a same-named repository elsewhere is a reference; the chat's own repository by another path is source", async () => {
+  const base = await mkdtemp(join(tmpdir(), "webilot-twins-"));
+  const mine = join(base, "work", "Project");
+  const twin = join(base, "clones", "Project");
+  try {
+    for (const [dir, text] of [
+      [mine, "mine\n"],
+      [twin, "twin\n"],
+    ] as const) {
+      await mkdir(dir, { recursive: true });
+      const git = (...args: string[]): void => {
+        const result = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+      };
+      git("init", "-q");
+      git("config", "user.email", "test@example.invalid");
+      git("config", "user.name", "Test");
+      await writeFile(join(dir, "a.txt"), text);
+      git("add", "-A");
+      git("commit", "-qm", "initial");
+    }
+    const alias = join(base, "alias");
+    await symlink(mine, alias);
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id, name } = await api.open(mine);
+      assert.equal(name, "Project");
+      const fromTwin = await api.command(id, { type: "attach", paths: [join(twin, "a.txt")] });
+      assert.ok(fromTwin.ok, JSON.stringify(fromTwin));
+      assert.match(fromTwin.notice?.text ?? "", /read-only reference/);
+      const viaAlias = await api.command(id, { type: "attach", paths: [join(alias, "a.txt")] });
+      assert.ok(viaAlias.ok, JSON.stringify(viaAlias));
+      assert.doesNotMatch(viaAlias.notice?.text ?? "", /reference/);
+      const chips = (await api.state(id)).chips.map((chip) => chip.label);
+      // The twin is shown by its full path, so it cannot pass for this chat's own Project.
+      assert.deepEqual(chips, ["a.txt", `↗ ${join(twin, "a.txt")}`]);
+      const sent = await api.command(id, { type: "send", text: "Compare", confirmed: true });
+      assert.ok(sent.ok && sent.copy, JSON.stringify(sent));
+      const request = JSON.parse(sent.copy) as {
+        context: { kind: string; label: string; content: string }[];
+        constraints: { allowedPaths: string[] };
+      };
+      assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+      const twinItem = request.context.find((item) => item.label.startsWith("reference:"));
+      assert.equal(twinItem?.kind, "evidence");
+      assert.match(twinItem?.content ?? "", /twin/);
+    });
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("repository roots compare case- and separator-insensitively only on Windows", async () => {
+  const { sameRoot } = await import("../packages/infra/src/repository-path.js");
+  assert.equal(sameRoot("C:\\src\\Project", "c:/SRC/project/", "win32"), true);
+  assert.equal(sameRoot("C:\\src\\Project", "D:\\src\\Project", "win32"), false);
+  assert.equal(sameRoot("/src/Project", "/src/project", "linux"), false);
+  assert.equal(sameRoot("/src/Project", "/src/Project", "linux"), true);
 });

@@ -20,6 +20,7 @@ import {
   createWebilot,
   listReferenceFiles,
   resolveRepositoryPath,
+  sameRoot,
 } from "@webilot/infra";
 import type {
   ChatState,
@@ -299,7 +300,7 @@ export class ChatService {
       }
       const resolved = await resolveRepositoryPath(raw);
       const isDirectory = (await stat(raw)).isDirectory();
-      if (resolved?.root !== this.root) {
+      if (!resolved || !sameRoot(resolved.root, this.root)) {
         outside.push(...(isDirectory ? await listReferenceFiles(raw) : [await realpath(raw)]));
         continue;
       }

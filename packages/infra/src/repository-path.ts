@@ -28,6 +28,18 @@ function git(cwd: string, args: string[]): Promise<{ code: number; stdout: strin
   });
 }
 
+/**
+ * Whether two canonical repository roots name the same directory. Windows paths are
+ * case-insensitive and accept either separator, so a root reached as `c:\\x` and as `C:/X` is
+ * one repository there; elsewhere the real paths must match exactly.
+ */
+export function sameRoot(a: string, b: string, platform = process.platform): boolean {
+  if (platform !== "win32") return a === b;
+  const fold = (path: string): string =>
+    path.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  return fold(a) === fold(b);
+}
+
 /** Undefined when the path is not inside a Git working tree. */
 export async function resolveRepositoryPath(path: string): Promise<ResolvedPath | undefined> {
   let real: string;
