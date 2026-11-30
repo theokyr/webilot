@@ -4,7 +4,12 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveContextAsks } from "../packages/core/src/ask-policy.js";
-import { normalizeSearchScope, parseSelection } from "../packages/core/src/context.js";
+import {
+  fitSelection,
+  normalizeSearchScope,
+  parseSelection,
+  sourceLineCount,
+} from "../packages/core/src/context.js";
 import { packContext } from "../packages/core/src/budget.js";
 import type { RequestContextAction } from "../packages/domain/src/protocol.js";
 import { fileContext, MAX_SOURCE_PREVIEW_BYTES } from "../packages/infra/src/file-context.js";
@@ -98,6 +103,45 @@ test("skills are direct children, case-resolved, and budgeted whole", async () =
       packed.omitted.map((x) => x.id),
       ["b"],
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a range is fitted to the lines a file has, and only when it runs past them", () => {
+  const p = "a.ts";
+  assert.equal(sourceLineCount("a\nb\nc\n"), 3);
+  assert.equal(sourceLineCount("a\nb\nc"), 3);
+  assert.equal(sourceLineCount(""), 1);
+  const same = [{ path: p }, { path: p, start: 2, end: 3 }, { path: p, start: 3, end: null }];
+  for (const selection of same) assert.equal(fitSelection(selection, 3), selection);
+  assert.deepEqual(fitSelection({ path: p, start: 2, end: 99 }, 3), { path: p, start: 2, end: 3 });
+  assert.deepEqual(fitSelection({ path: p, start: 3, end: 9 }, 3), { path: p, start: 3, end: 3 });
+  // Past EOF entirely: the same width, ending at the last line, never before line 1.
+  assert.deepEqual(fitSelection({ path: p, start: 50, end: 51 }, 10), {
+    path: p,
+    start: 9,
+    end: 10,
+  });
+  assert.deepEqual(fitSelection({ path: p, start: 50, end: 90 }, 10), {
+    path: p,
+    start: 1,
+    end: 10,
+  });
+  assert.deepEqual(fitSelection({ path: p, start: 50, end: null }, 10), {
+    path: p,
+    start: 10,
+    end: 10,
+  });
+  assert.deepEqual(fitSelection({ path: p, start: 4, end: 4 }, 0), { path: p, start: 1, end: 1 });
+});
+
+test("the line count a fitted ask uses is read inside the repository only", async () => {
+  const root = await mkdtemp(join(tmpdir(), "webilot-lines-"));
+  try {
+    await writeFile(join(root, "a.txt"), "1\n2\n");
+    assert.equal(await fileContext.sourceLineCount(root, "a.txt"), 2);
+    await assert.rejects(fileContext.sourceLineCount(root, "../a.txt"));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

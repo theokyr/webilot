@@ -164,7 +164,80 @@ test("a search ask searches locally and its hit grants as a narrowed selection",
   assert.equal(hits[0]!.path, "a.txt");
   assert.equal(hits[0]!.line, 2);
   // The search left the ask pending; granting takes an explicit coordinate.
-  await engine.grantAsk("0001.0.0", { path: hits[0]!.path, start: hits[0]!.line, end: hits[0]!.line });
+  await engine.grantAsk("0001.0.0", {
+    path: hits[0]!.path,
+    start: hits[0]!.line,
+    end: hits[0]!.line,
+  });
   assert.deepEqual(engine.state.selections, [{ path: "a.txt", start: 2, end: 2 }]);
   assert.equal(engine.state.askLedger[0]!.status, "granted");
+});
+
+test("a file ask running past EOF attaches what exists and tells the model once", async () => {
+  const { engine, store } = await fixture({
+    "a.txt": "one\n",
+    "b.txt": "l1\nl2\nl3\n",
+    "c.txt": "c1\nc2\nc3\nc4\nc5\n",
+  });
+  await engine.setTask("t");
+  await engine.addSelection({ path: "a.txt" });
+  const first = await engine.buildRequest();
+  const [actions, overrides] = needsContext([
+    { ask: "file", path: "b.txt", start: 2, end: 50, reason: "the tail" },
+    { ask: "file", path: "c.txt", start: 40, end: 41, reason: "a guess" },
+    { ask: "file", path: "a.txt", start: 1, end: 1, reason: "in range" },
+  ]);
+  await engine.receive(frame(reply(first.request, actions, overrides)));
+  const { granted, failed } = await engine.grantAllAsks();
+  assert.deepEqual(failed, []);
+  assert.equal(granted.length, 3);
+  // Running past the end keeps what exists; starting past it slides back, keeping the width.
+  assert.deepEqual(engine.state.selections, [
+    { path: "b.txt", start: 2, end: 3 },
+    { path: "c.txt", start: 4, end: 5 },
+    { path: "a.txt", start: 1, end: 1 },
+  ]);
+  const ledger = (await store.load(engine.state.sessionId)).askLedger;
+  assert.deepEqual(
+    ledger.map((entry) => [entry.status, entry.supplied]),
+    [
+      ["granted", "b.txt:2-3"],
+      ["granted", "c.txt:4-5"],
+      ["granted", undefined],
+    ],
+  );
+  const second = await engine.buildRequest();
+  const source = second.request.context.find((item) => item.label === "b.txt:2-3");
+  assert.equal(source?.content, "l2\nl3\n[[webilot:eof final-newline-present]]");
+  const told = second.request.context.filter((item) => item.label.startsWith("ask-fitted:"));
+  assert.deepEqual(
+    told.map((item) => item.label),
+    ["ask-fitted:0001.0.0", "ask-fitted:0001.0.1"],
+  );
+  assert.equal(told[0]!.kind, "evidence");
+  assert.match(told[0]!.content, /You asked for b\.txt:2-50.*attached instead, as b\.txt:2-3/);
+  assert.match(told[1]!.content, /c\.txt:40-41.*as c\.txt:4-5/);
+  // Fitting never widens authority beyond the file the model named.
+  assert.deepEqual(second.request.constraints.allowedPaths.sort(), ["a.txt", "b.txt", "c.txt"]);
+  // Told once: the chat that received the request already holds the notice.
+  await engine.setTask("t2");
+  const third = await engine.buildRequest();
+  assert.equal(
+    third.request.context.some((item) => item.label.startsWith("ask-fitted:")),
+    false,
+  );
+});
+
+test("an operator's explicit grant coordinate is never fitted", async () => {
+  const { engine } = await fixture({ "a.txt": "alpha\nneedle\n" });
+  await engine.setTask("t");
+  await engine.addSelection({ path: "a.txt" });
+  const first = await engine.buildRequest();
+  const [actions, overrides] = needsContext([{ ask: "search", query: "needle", reason: "r" }]);
+  await engine.receive(frame(reply(first.request, actions, overrides)));
+  await assert.rejects(
+    engine.grantAsk("0001.0.0", { path: "a.txt", start: 9, end: 9 }),
+    /beyond EOF/,
+  );
+  assert.equal(engine.state.askLedger[0]!.status, "pending");
 });

@@ -89,6 +89,13 @@ export interface AskEntry {
    * the operator runs the search, and in projections written before it existed.
    */
   hits?: AskSearchHit[];
+  /**
+   * For a granted file ask whose range ran past the file's end: the label of the range actually
+   * attached, which holds only lines the file has. The model is told once, in the next built
+   * request, that it received this instead of what it asked for. Absent when the ask was
+   * attached exactly as asked, and in projections written before it existed.
+   */
+  supplied?: string;
 }
 export interface Compaction {
   throughTurnId: string;

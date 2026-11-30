@@ -6,6 +6,7 @@ import {
   referenceContent,
   selectionLabel,
   sourceContent,
+  sourceLineCount as countLines,
   type ContextPort,
 } from "@webilot/core";
 import type { ContextItem, SourceSelection } from "@webilot/domain";
@@ -29,6 +30,14 @@ async function sourceItem(
   index: number,
 ): Promise<ContextItem> {
   return sourceItemWithLimit(root, selection, index);
+}
+
+async function sourceLineCount(root: string, path: string): Promise<number> {
+  const bytes = await readFile(await safeFile(root, path));
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes))
+    throw new Error(`Source is not valid UTF-8: ${path}`);
+  return countLines(text);
 }
 
 async function previewItem(
@@ -174,6 +183,7 @@ async function skillItem(
 
 export const fileContext: ContextPort = {
   sourceItem,
+  sourceLineCount,
   previewItem,
   referenceItem,
   discoverSkills,

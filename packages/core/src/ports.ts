@@ -9,6 +9,8 @@ import type {
 
 export interface ContextPort {
   sourceItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
+  /** The number of lines a range into this repository file may name. */
+  sourceLineCount(root: string, path: string): Promise<number>;
   /** Bounded source read for an interactive preview; it grants no selection or authority. */
   previewItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
   /**

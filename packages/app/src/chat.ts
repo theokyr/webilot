@@ -537,17 +537,24 @@ export class ChatService {
         await engine.apply();
         return ok({ notice: note("Patch applied.") });
       }
-      case "grantAsk":
+      case "grantAsk": {
         await engine.grantAsk(command.id);
         return ok({
-          notice: note("Granted. The file is attached and will travel with the next message."),
+          notice: note(
+            [
+              "Granted. The file is attached and will travel with the next message.",
+              ...this.fitted(engine, [command.id]),
+            ].join(" "),
+          ),
         });
+      }
       case "grantAllAsks": {
-        const { granted, failed } = await engine.grantAllAsks();
+        const { granted, failed, ids } = await this.grantAll(engine);
         return ok({
           notice: note(
             [
               `Granted ${granted.length} file ask(s); they travel with the next message.`,
+              ...this.fitted(engine, ids),
               ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
             ].join(" "),
             failed.length ? "warn" : "ok",
@@ -555,7 +562,7 @@ export class ChatService {
         });
       }
       case "acceptAllAsks": {
-        const { granted, failed } = await engine.grantAllAsks();
+        const { granted, failed, ids } = await this.grantAll(engine, true);
         const searched = await this.runSearches(engine, engine.state.askLedger);
         return ok({
           notice: note(
@@ -563,6 +570,7 @@ export class ChatService {
               granted.length
                 ? `Granted ${granted.length} file ask(s); they travel with the next message.`
                 : "",
+              ...this.fitted(engine, ids),
               searched ?? "",
               ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
             ]
@@ -751,6 +759,27 @@ export class ChatService {
     let hits = 0;
     for (const entry of searches) hits += (await engine.searchAsk(entry.id)).length;
     return `Ran ${searches.length} search${searches.length === 1 ? "" : "es"} locally (${hits} hit${hits === 1 ? "" : "s"}); the results travel with your next message as coordinates.`;
+  }
+
+  private async grantAll(
+    engine: Engine,
+    optional = false,
+  ): Promise<{ granted: string[]; failed: { display: string; error: string }[]; ids: string[] }> {
+    const ids = engine.state.askLedger
+      .filter((entry) => entry.status === "pending" && entry.kind === "file")
+      .map((entry) => entry.id);
+    if (optional && !ids.length) return { granted: [], failed: [], ids };
+    return { ...(await engine.grantAllAsks()), ids };
+  }
+
+  /** One sentence per granted ask that was attached as the part of its range the file has. */
+  private fitted(engine: Engine, ids: string[]): string[] {
+    return engine.state.askLedger
+      .filter((entry) => ids.includes(entry.id) && entry.supplied !== undefined)
+      .map(
+        (entry) =>
+          `${entry.display} runs past the end of the file, so ${entry.supplied} was attached; the model is told so with the next message.`,
+      );
   }
 
   private async artifact(engine: Engine, turnId: string, name: string): Promise<string> {

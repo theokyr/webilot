@@ -1,5 +1,6 @@
 import {
   estimateTokens,
+  fitSelection,
   normalizeRepositoryPath,
   normalizeReference,
   normalizeSelection,
@@ -140,6 +141,19 @@ const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}
 // carries no insignificant whitespace. Other local artifacts stay human-readable on disk.
 const serializeRequest = (value: unknown): string => JSON.stringify(value);
 const turnLabel = (turn: number): string => turn.toString().padStart(4, "0");
+/** Tells the model a granted file ask was attached as the part of its range the file has. */
+function fittedAskItem(entry: AskEntry, index: number): ContextItem {
+  const content = `You asked for ${entry.display}, which runs past the end of the file. The lines that exist were attached instead, as ${entry.supplied}; its end-of-file marker shows where the file stops. Do not ask past that line again.`;
+  return {
+    id: `ask-fitted-${index}`,
+    kind: "evidence",
+    label: `ask-fitted:${entry.id}`,
+    content,
+    priority: 80,
+    estimatedTokens: estimateTokens(content),
+  };
+}
+
 // The ask id is harness-assigned as `<turnId>.<actionIndex>.<askIndex>`; the action index keeps
 // two command asks in one turn from overwriting each other's captured output.
 const commandBase = (entry: AskEntry): string =>
@@ -547,6 +561,19 @@ export class Engine {
         const item = this.searchItem(entry, i++);
         askCarries.push({ itemId: item.id, askId: entry.id });
         items.push(item);
+      }
+      // A file ask attached as less than it named: the model learns once what it actually got,
+      // so it neither reads the short range as the whole ask nor asks past the end again.
+      if (
+        entry.kind === "file" &&
+        entry.status === "granted" &&
+        entry.supplied !== undefined &&
+        !entry.carriedIn
+      ) {
+        const item = fittedAskItem(entry, i++);
+        askCarries.push({ itemId: item.id, askId: entry.id });
+        items.push(item);
+        required.add(item.id);
       }
     }
     let handoff: HandoffItem | undefined;
@@ -1074,9 +1101,21 @@ export class Engine {
     if (entry.status !== "pending") throw new Error(`Ask is not pending: ${id}`);
     // Granting proceeds through ordinary source selection, so authorization keeps deriving only
     // from selected source context.
-    const selection = override ?? (await this.resolutionFor(entry))?.selection;
+    let selection = override ?? (await this.resolutionFor(entry))?.selection;
     if (!selection)
       throw new Error(`Ask cannot be granted as a source selection: ${entry.display}`);
+    // A model guessing at a file's length asks past its end. What exists of the range is
+    // attached, and the model is told what it got; refusing would only cost a round trip. An
+    // operator's own override is taken exactly as given.
+    let supplied: string | undefined;
+    if (!override) {
+      const asked = normalizeSelection(selection);
+      const fitted = fitSelection(asked, await this.context.sourceLineCount(this.root, asked.path));
+      if (selectionLabel(fitted) !== selectionLabel(asked)) {
+        selection = fitted;
+        supplied = selectionLabel(fitted);
+      }
+    }
     try {
       await this.addSelection(selection);
     } catch (cause) {
@@ -1085,7 +1124,13 @@ export class Engine {
       if (!String(cause).includes("already selected")) throw cause;
     }
     entry.status = "granted";
-    await this.store.commit(this.state, { type: "ask_granted", id, display: entry.display });
+    if (supplied !== undefined) entry.supplied = supplied;
+    await this.store.commit(this.state, {
+      type: "ask_granted",
+      id,
+      display: entry.display,
+      ...(supplied === undefined ? {} : { supplied }),
+    });
   }
   /**
    * Grants every pending `file` ask in one operator gesture. Search asks still need their

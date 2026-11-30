@@ -112,10 +112,36 @@ export function referenceContent(selection: SourceSelection, text: string): stri
   return sliceSource(normalizeReference(selection), text);
 }
 
+function sourceLines(text: string): string[] {
+  const lines = text.split("\n");
+  if (text.endsWith("\n")) lines.pop();
+  return lines;
+}
+
+/** How many lines `sourceContent` sees in `text`: the line numbers a range may name. */
+export function sourceLineCount(text: string): number {
+  return sourceLines(text).length;
+}
+
+/**
+ * A range fitted to a file of `lines` lines. A range running past EOF keeps the part that exists;
+ * one that starts past EOF slides back, keeping its width, to end at the last line. The caller
+ * is told the fitted range was not the one asked for, so it can say so; nothing is invented —
+ * the result names only lines the file has. A whole-file or in-range selection is unchanged.
+ */
+export function fitSelection(selection: SourceSelection, lines: number): SourceSelection {
+  if (selection.start === undefined) return selection;
+  const last = Math.max(lines, 1);
+  const end = selection.end === undefined ? selection.start : selection.end;
+  if (selection.start <= last && (end === null || end <= last)) return selection;
+  if (selection.start <= last) return { path: selection.path, start: selection.start, end: last };
+  const width = end === null ? 1 : end - selection.start + 1;
+  return { path: selection.path, start: Math.max(1, last - width + 1), end: last };
+}
+
 function sliceSource(selection: SourceSelection, text: string): string {
   const finalNewline = text.endsWith("\n");
-  const lines = text.split("\n");
-  if (finalNewline) lines.pop();
+  const lines = sourceLines(text);
   const start = selection.start ?? 1;
   const end =
     selection.start === undefined || selection.end === null ? lines.length : selection.end;
