@@ -187,6 +187,8 @@ export class WebilotController implements vscode.Disposable {
   private publishDisconnected(): void {
     const state: ChatState = {
       type: "state",
+      // A fresh instance each time, so the webview never discards it as an older version.
+      instance: `disconnected:${Date.now()}`,
       version: 0,
       busy: false,
       connected: false,
@@ -277,8 +279,14 @@ export class WebilotController implements vscode.Disposable {
         { modal: true, detail: result.confirm.detail },
         result.confirm.action,
       );
-      if (choice === result.confirm.action)
-        return this.run({ ...command, confirmed: true } as ClientCommand);
+      if (choice === result.confirm.action) {
+        const token = result.confirm.token;
+        return this.run({
+          ...command,
+          confirmed: true,
+          ...(token ? { token } : {}),
+        } as ClientCommand);
+      }
     }
     return result;
   }

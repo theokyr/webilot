@@ -7,12 +7,17 @@ import { REFUSALS, type ClientCommand, type ClientQuery } from "./contract.js";
  */
 const strict = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict();
 const confirmed = z.boolean().optional();
+const token = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .optional();
 const turnId = z.string().regex(/^(?:\d{4}|\d{5,})$/);
 const text = z.string().max(4 * 1024 * 1024);
 const refusal = z.enum(REFUSALS.map((entry) => entry.value) as [string, ...string[]]);
 
 export const commandSchema = z.discriminatedUnion("type", [
-  strict({ type: z.literal("send"), text, confirmed }),
+  strict({ type: z.literal("send"), text, confirmed, token }),
+  strict({ type: z.literal("setTask"), text: z.string().max(64 * 1024) }),
   strict({ type: z.literal("accept"), raw: text }),
   strict({ type: z.literal("setCriteria"), lines: z.array(z.string().max(2000)).max(50) }),
   strict({ type: z.literal("setSystemPrompt"), text: z.string().max(2000) }),
@@ -36,7 +41,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   strict({ type: z.literal("clearContext") }),
   strict({ type: z.literal("copyTurn"), turnId, confirmed }),
   strict({ type: z.literal("discardTurn"), turnId, confirmed }),
-  strict({ type: z.literal("applyPatch"), confirmed }),
+  strict({ type: z.literal("applyPatch"), confirmed, token }),
   strict({ type: z.literal("grantAsk"), id: z.string().min(1).max(64) }),
   strict({ type: z.literal("grantAllAsks") }),
   strict({ type: z.literal("acceptAllAsks") }),

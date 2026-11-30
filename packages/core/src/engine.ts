@@ -13,6 +13,7 @@ import { decodeFrame, nearMisses, repairTransport } from "./transport.js";
 import { inspectPatch } from "./patch-policy.js";
 import { planChanges } from "./edits/plan.js";
 import {
+  ProtocolRejection,
   asRejection,
   bindTurn,
   bindingRejection,
@@ -32,8 +33,9 @@ import {
   type HandoffResponse,
 } from "./handoff.js";
 import {
-  refusalItem,
+  outcomesItem,
   resolveCommandAsk,
+  unreportedOutcomes,
   resolveContextAsks,
   validateCoveredTurns,
   type AskResolution,
@@ -51,11 +53,13 @@ import {
   requestSchema,
   responseSchema,
   type ContextItem,
+  type RejectionIssue,
   type RequestEnvelope,
   type ResponseEnvelope,
 } from "@webilot/domain";
 import type {
   AskEntry,
+  ChatPath,
   Compaction,
   OpenTurn,
   PatchReview,
@@ -101,6 +105,13 @@ export interface RequestPreview {
   secretWarnings: string[];
   /** The turn a build would allocate. Nothing is allocated here. */
   turnId: string;
+  /**
+   * The digest a build from the same state and draft would carry. A confirmation quotes it back
+   * so the build refuses to send anything other than what the operator was shown.
+   */
+  requestDigest: string;
+  /** The task as it would be sent. */
+  task: string;
 }
 export interface BuildResult {
   request: RequestEnvelope;
@@ -135,15 +146,24 @@ interface PackedRequest {
   handoff?: HandoffItem;
   /** Ask evidence packed into this request — command output, search hits — so a build can retire what it carried. */
   askCarries: { itemId: string; askId: string }[];
+  /** The once-only report of refusals and lapses, and the entries it reports. */
+  outcomes?: { itemId: string; askIds: string[] };
+  /** The stored rejection's item, when this request carries it. */
+  rejectionItemId?: string;
+  /** Source paths this request carries as content, to be remembered as sent to this chat. */
+  sentPaths: string[];
 }
 const serialize = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 // Requests are pasted into a token-metered chat, so their persisted and disclosed representation
 // carries no insignificant whitespace. Other local artifacts stay human-readable on disk.
 const serializeRequest = (value: unknown): string => JSON.stringify(value);
 const turnLabel = (turn: number): string => turn.toString().padStart(4, "0");
-/** Tells the model a granted file ask was attached as the part of its range the file has. */
+/** Tells the model a granted file ask was attached as something other than what it named. */
 function fittedAskItem(entry: AskEntry, index: number): ContextItem {
-  const content = `You asked for ${entry.display}, which runs past the end of the file. The lines that exist were attached instead, as ${entry.supplied}; its end-of-file marker shows where the file stops. Do not ask past that line again.`;
+  const content =
+    entry.suppliedBy === "operator"
+      ? `You asked for ${entry.display}. The operator attached ${entry.supplied} instead; read that item as the answer to your ask.`
+      : `You asked for ${entry.display}, which runs past the end of the file. The lines that exist were attached instead, as ${entry.supplied}; its end-of-file marker shows where the file stops. Do not ask past that line again.`;
   return {
     id: `ask-fitted-${index}`,
     kind: "evidence",
@@ -167,6 +187,37 @@ function capture(text: string): { text: string; truncated: boolean } {
     truncated: true,
   };
 }
+function sessionLines(input: {
+  turnId: string;
+  epochStartTurn: string;
+  taskChanged: boolean;
+  taskSetAt: string | undefined;
+  lastAccepted: { turnId: string; status: string; paths: string[]; applied: boolean } | undefined;
+  carried: ChatPath[];
+}): string[] {
+  const lines = [
+    `This is turn ${input.turnId}, a follow-up in a chat that began at turn ${input.epochStartTurn}. Answer it with turnId ${input.turnId}.`,
+  ];
+  if (input.taskChanged) lines.push("The task changed with this message.");
+  else if (input.taskSetAt && Number(input.taskSetAt) < Number(input.turnId))
+    lines.push(
+      `The task is unchanged since turn ${input.taskSetAt}; it is repeated for reference, not asked again.`,
+    );
+  const last = input.lastAccepted;
+  if (last) {
+    const changes = last.paths.length
+      ? last.applied
+        ? ` Its changes to ${last.paths.join(", ")} were applied to the worktree; those files now hold that result.`
+        : ` Its changes to ${last.paths.join(", ")} have not been applied; those files are as they were before it.`
+      : "";
+    lines.push(`Your reply to turn ${last.turnId} (${last.status}) was accepted.${changes}`);
+  }
+  if (input.carried.length)
+    lines.push(
+      `Files this chat was sent earlier: ${input.carried.map((c) => `${c.path} (turn ${c.turnId})`).join(", ")}. They stay in allowedPaths and may be edited although their content is not repeated here; ask for one again only if it may have changed since.`,
+    );
+  return lines;
+}
 function historyItem(response: HandoffResponse, applied: boolean, index: number): ContextItem {
   const patched = response.patchPaths.length
     ? ` · patched ${response.patchPaths.join(", ")}${applied ? " (applied)" : ""}`
@@ -181,6 +232,28 @@ function historyItem(response: HandoffResponse, applied: boolean, index: number)
     estimatedTokens: estimateTokens(content),
   };
 }
+/** What the operator typed for the next message, not yet saved. A preview and a build share it. */
+export interface Draft {
+  /** A new task; packed in place of the session's own. The caller saves it once confirmed. */
+  task?: string;
+  /** This turn's operator message, packed as an `operator:<turnId>` instruction item. */
+  message?: string;
+}
+/** The longest operator message one turn carries; the task itself is the place for a long brief. */
+export const MAX_OPERATOR_MESSAGE_CHARS = 8000;
+
+/**
+ * A candidate byte-identical to a reply already accepted — a double submit, or the same paste
+ * twice. It still leaves its inbox artifact and receipt, but it is not a refusal: nothing is
+ * stored for the model and no turn changes.
+ */
+export class AlreadyAccepted extends Error {
+  constructor(readonly turnId: string) {
+    super(`That reply was already accepted for turn ${turnId}; nothing changed.`);
+    this.name = "AlreadyAccepted";
+  }
+}
+
 export class Engine {
   private opened?: SessionState;
   private lock?: string;
@@ -270,6 +343,7 @@ export class Engine {
       await this.store.commit(this.state, { type: "continuation_cleared", turnId: carried.turnId });
     }
     this.state.task = task;
+    this.state.taskSetAt = turnLabel(this.state.nextTurn);
     await this.change({ type: "task_changed" });
   }
   async setCriteria(criteria: string[]): Promise<void> {
@@ -396,6 +470,8 @@ export class Engine {
       return;
     }
     this.state.handoff = { armed: true, throughTurnId: turnLabel(this.state.nextTurn - 1) };
+    // A fresh chat has been shown none of this chat's files, so none of them stays authorized.
+    this.state.chatPaths = [];
     this.state.chatEpoch++;
     this.state.epochStartTurn = turnLabel(this.state.nextTurn);
     await this.store.commit(this.state, {
@@ -500,8 +576,14 @@ export class Engine {
     };
   }
   /** The one packing path. previewRequest and buildRequest differ only after this returns. */
-  private async pack(): Promise<PackedRequest> {
-    if (!this.state.task.trim()) throw new Error("Set a task before building a request");
+  private async pack(draft: Draft = {}): Promise<PackedRequest> {
+    const task = draft.task ?? this.state.task;
+    if (!task.trim()) throw new Error("Set a task before building a request");
+    const message = draft.message?.trim() ?? "";
+    if (message.length > MAX_OPERATOR_MESSAGE_CHARS)
+      throw new Error(`A message is limited to ${MAX_OPERATOR_MESSAGE_CHARS} characters`);
+    const taskChanged = draft.task !== undefined && draft.task !== this.state.task;
+    const turnId = turnLabel(this.state.nextTurn);
     const repo = await this.repository.inspect(this.root);
     // A compaction turn summarizes the session rather than editing it: it carries turn history
     // instead of source, so it authorizes nothing.
@@ -523,7 +605,8 @@ export class Engine {
     }
     for (const name of this.state.selectedSkills)
       items.push(await this.context.skillItem(this.root, name, i++, this.skillRoots));
-    if (this.state.continuation)
+    // A new task abandons whatever the old one left to continue; setTask drops it on save.
+    if (this.state.continuation && !taskChanged)
       items.push({
         id: `continuation-${this.state.continuation.turnId}`,
         kind: "instruction",
@@ -532,16 +615,47 @@ export class Engine {
         priority: 100,
         estimatedTokens: estimateTokens(this.state.continuation.text),
       });
+    // What the operator says with this one message. The task is the standing goal; this is the
+    // turn's own instruction, so a follow-up never overwrites the goal it follows up on.
+    if (message) {
+      const item: ContextItem = {
+        id: `operator-${i++}`,
+        kind: "instruction",
+        label: `operator:${turnId}`,
+        content: message,
+        priority: 100,
+        estimatedTokens: estimateTokens(message),
+      };
+      items.push(item);
+      required.add(item.id);
+    }
     const policy = commandsPolicyItem(this.commandAllowlist, i++);
     if (policy) items.push(policy);
-    const refusals = refusalItem(this.state.askLedger, i++);
-    if (refusals) {
-      items.push(refusals);
-      required.add(refusals.id);
+    // Paths this chat already holds as content stay authorized; their bytes are not resent.
+    const staged = new Set(
+      this.state.template === "compact"
+        ? []
+        : this.state.selections.map((s) => normalizeRepositoryPath(s.path)),
+    );
+    const carried =
+      this.state.template === "compact"
+        ? []
+        : (this.state.chatPaths ?? []).filter((entry) => !staged.has(entry.path));
+    const oriented = await this.sessionItem(turnId, taskChanged, carried, i++);
+    if (oriented) {
+      items.push(oriented);
+      required.add(oriented.id);
     }
-    // A model that never saw the rejection notice still learns what the harness refused, and a
-    // model that did sees it once more. It is dropped as soon as its turn resolves.
-    const refused = this.state.lastRejection && rejectionContextItem(this.state.lastRejection, i++);
+    const unreported = unreportedOutcomes(this.state.askLedger);
+    const reported = outcomesItem(unreported, i++);
+    if (reported) items.push(reported);
+    // A model that never saw the rejection notice still learns what the harness refused, once,
+    // and is told to answer this request's turn rather than replay the refused one.
+    const stored = this.state.lastRejection;
+    const refused =
+      stored && stored.carriedIn === undefined
+        ? rejectionContextItem(stored, i++, turnId)
+        : undefined;
     if (refused) {
       items.push(refused);
       required.add(refused.id);
@@ -613,9 +727,7 @@ export class Engine {
       }
     const overhead =
       estimateTokens(
-        this.state.task +
-          templates[this.state.template] +
-          JSON.stringify(this.state.acceptanceCriteria),
+        task + templates[this.state.template] + JSON.stringify(this.state.acceptanceCriteria),
       ) +
       this.maxOutputTokens +
       500;
@@ -623,37 +735,93 @@ export class Engine {
     const missing = packed.omitted.filter((x) => x.kind === "source" || required.has(x.id));
     if (missing.length)
       throw new Error(`Required context does not fit: ${missing.map((x) => x.label).join(", ")}`);
+    const sentPaths = [
+      ...new Set(
+        packed.included
+          .filter((x) => x.kind === "source")
+          .map((x) => {
+            const path = authorizedPaths.get(x.id);
+            if (path === undefined)
+              throw new Error(`Refusing to authorize unmapped context item: ${x.label}`);
+            return path;
+          }),
+      ),
+    ];
+    const included = new Set(packed.included.map((x) => x.id));
     return {
       repo,
       included: packed.included,
       omitted: packed.omitted,
       estimatedTokens: packed.estimatedTokens,
-      allowedPaths: [
-        ...new Set(
-          packed.included
-            .filter((x) => x.kind === "source")
-            .map((x) => {
-              const path = authorizedPaths.get(x.id);
-              if (path === undefined)
-                throw new Error(`Refusing to authorize unmapped context item: ${x.label}`);
-              return path;
-            }),
-        ),
-      ],
+      // Carried paths come from the harness's own record of what it sent, never from a label.
+      allowedPaths: [...new Set([...sentPaths, ...carried.map((entry) => entry.path)])],
       warnings: packed.omitted.map((x) => `Omitted whole context item: ${x.label}`),
-      turnId: turnLabel(this.state.nextTurn),
+      turnId,
       ...(handoff ? { handoff } : {}),
       askCarries,
+      ...(reported && included.has(reported.id)
+        ? { outcomes: { itemId: reported.id, askIds: unreported.map((e) => e.id) } }
+        : {}),
+      ...(refused ? { rejectionItemId: refused.id } : {}),
+      sentPaths,
     };
   }
-  private digestless(packed: PackedRequest): Omit<RequestEnvelope, "requestDigest"> {
+  /**
+   * Where this request sits in its chat, stated by the harness: which turn to answer, whether
+   * the task is new, what became of the last reply, and which earlier files stay editable.
+   * Omitted on a chat's first message, which has nothing to orient.
+   */
+  private async sessionItem(
+    turnId: string,
+    taskChanged: boolean,
+    carried: ChatPath[],
+    index: number,
+  ): Promise<ContextItem | undefined> {
+    const start = Number(this.state.epochStartTurn);
+    if (Number(turnId) <= start) return undefined;
+    const events = await this.store.readEvents(this.state.sessionId);
+    let last: SessionEvent | undefined;
+    for (const event of events)
+      if (event.type === "response_accepted" && Number(event.turnId) >= start) last = event;
+    const lastId = last ? String(last.turnId) : undefined;
+    const content = sessionLines({
+      turnId,
+      epochStartTurn: this.state.epochStartTurn,
+      taskChanged: taskChanged || this.state.taskSetAt === turnId,
+      taskSetAt: this.state.taskSetAt,
+      lastAccepted:
+        last && lastId
+          ? {
+              turnId: lastId,
+              status: String(last.status),
+              paths: Array.isArray(last.patchPaths) ? last.patchPaths.map(String) : [],
+              applied: events.some(
+                (e) => e.type === "patch_applied" && e.code === 0 && String(e.turnId) === lastId,
+              ),
+            }
+          : undefined,
+      carried,
+    }).join("\n");
+    return {
+      id: `session-${index}`,
+      kind: "evidence",
+      label: `session:${turnId}`,
+      content,
+      priority: 95,
+      estimatedTokens: estimateTokens(content),
+    };
+  }
+  private digestless(
+    packed: PackedRequest,
+    task: string = this.state.task,
+  ): Omit<RequestEnvelope, "requestDigest"> {
     return {
       protocol: "webilot/1" as const,
       kind: "request" as const,
       sessionId: this.state.sessionId,
       turnId: packed.turnId,
       template: templates[this.state.template],
-      task: this.state.task,
+      task,
       acceptanceCriteria: this.state.acceptanceCriteria,
       repository: {
         rootName: packed.repo.rootName,
@@ -674,14 +842,13 @@ export class Engine {
       context: packed.included,
     };
   }
-  async previewRequest(): Promise<RequestPreview> {
-    const packed = await this.pack();
+  async previewRequest(draft: Draft = {}): Promise<RequestPreview> {
+    const packed = await this.pack(draft);
+    const task = draft.task ?? this.state.task;
+    const digestless = this.digestless(packed, task);
     // A zero of sha256's exact width keeps the byte count honest while leaving nothing here
-    // that could be mistaken for a copyable envelope. No turn, digest, artifact, or event.
-    const json = serializeRequest({
-      ...this.digestless(packed),
-      requestDigest: "0".repeat(64),
-    });
+    // that could be mistaken for a copyable envelope. No turn, artifact, or event.
+    const json = serializeRequest({ ...digestless, requestDigest: "0".repeat(64) });
     const item = (x: ContextItem): PreviewItem => ({
       id: x.id,
       kind: x.kind,
@@ -696,15 +863,30 @@ export class Engine {
       bytes: Buffer.byteLength(json),
       secretWarnings: secretWarnings(json),
       turnId: packed.turnId,
+      requestDigest: sha256(canonicalize(digestless)),
+      task,
     };
   }
-  async buildRequest(): Promise<BuildResult> {
-    const packed = await this.pack();
+  /**
+   * Allocates a turn. A draft task is not accepted here: the caller saves it with setTask once
+   * the operator confirms, so a cancelled send changes nothing. `expectDigest` is the digest the
+   * operator's confirmation was shown; a request that would differ is refused before anything is
+   * written or allocated.
+   */
+  async buildRequest(
+    draft: Pick<Draft, "message"> = {},
+    expectDigest?: string,
+  ): Promise<BuildResult> {
+    const packed = await this.pack(draft);
     const digestless = this.digestless(packed);
     const request = requestSchema.parse({
       ...digestless,
       requestDigest: sha256(canonicalize(digestless)),
     });
+    if (expectDigest !== undefined && request.requestDigest !== expectDigest)
+      throw new Error(
+        "The message changed after you confirmed it (a file, the worktree, or the session moved). Nothing was sent; send again to review it.",
+      );
     const json = serializeRequest(request);
     const turnId = packed.turnId;
     const warnings = [...packed.warnings];
@@ -737,6 +919,32 @@ export class Engine {
         const entry = this.state.askLedger.find((e) => e.id === carry.askId);
         if (entry) entry.carriedIn = turnId;
       }
+    for (const id of packed.outcomes?.askIds ?? []) {
+      const entry = this.state.askLedger.find((e) => e.id === id);
+      if (entry) entry.carriedIn = turnId;
+    }
+    if (packed.rejectionItemId && included.has(packed.rejectionItemId) && this.state.lastRejection)
+      this.state.lastRejection.carriedIn = turnId;
+    // Sending past an ask answers it by omission. A search whose hits this request carried was
+    // answered by them; anything else still pending lapses and is reported once, next time. An
+    // ask can then never be granted into a later turn that has moved past it.
+    const lapsed: string[] = [];
+    for (const entry of this.state.askLedger) {
+      if (entry.status !== "pending") continue;
+      if (entry.kind === "search" && entry.carriedIn === turnId) entry.status = "answered";
+      else {
+        entry.status = "lapsed";
+        lapsed.push(entry.id);
+      }
+    }
+    // The chat now holds these files' bytes; later requests keep them authorized.
+    if (packed.sentPaths.length) {
+      const sent = new Set(packed.sentPaths);
+      this.state.chatPaths = [
+        ...(this.state.chatPaths ?? []).filter((entry) => !sent.has(entry.path)),
+        ...packed.sentPaths.map((path) => ({ path, turnId })),
+      ];
+    }
     this.state.nextTurn++;
     await this.store.commit(this.state, {
       type: "request_built",
@@ -744,6 +952,7 @@ export class Engine {
       requestDigest: request.requestDigest,
       included: this.state.projection.included,
       omitted: this.state.projection.omitted,
+      ...(lapsed.length ? { lapsedAsks: lapsed } : {}),
     });
     // Source context is spent by the build: the chat that receives this request holds those bytes,
     // and the persisted request — not the staging area — authorizes its patches and its retries.
@@ -833,7 +1042,18 @@ export class Engine {
         unknown
       >;
       const binding = bindTurn(claim, sessionId, this.state.openTurns);
-      if (!binding) throw bindingRejection(claim, sessionId, this.state.openTurns);
+      if (!binding) {
+        // The same bytes a second time are a double submit, not a reply to refuse: telling the
+        // model its accepted answer was refused would be false.
+        const named = typeof claim.turnId === "string" ? claim.turnId : undefined;
+        if (named && /^\d+$/.test(named)) {
+          const earlier = await this.store
+            .readArtifact(sessionId, `${named}_response.raw.txt`)
+            .catch(() => undefined);
+          if (earlier === raw) throw new AlreadyAccepted(named);
+        }
+        throw bindingRejection(claim, sessionId, this.state.openTurns);
+      }
       bound = binding.turn;
       const turnId = bound.turnId;
       await this.store.artifact(sessionId, `${turnId}_response.raw.txt`, raw);
@@ -890,7 +1110,9 @@ export class Engine {
       if (changes.length) {
         const plan = await planChanges(changes, (path) =>
           this.repository.readEditable(this.root, path),
-        );
+        ).catch((cause: unknown) => {
+          throw cause instanceof ProtocolRejection ? this.inContext(cause, request) : cause;
+        });
         patch = plan.diff;
         if (!patch)
           warnings.push(
@@ -972,17 +1194,26 @@ export class Engine {
           this.state.continuation = { turnId, text: response.continuation };
         else delete this.state.continuation;
       }
+      // The newest reply is what the model wants now: what an earlier turn's reply still had
+      // pending is superseded, so no stale ask is later granted beside its own correction. A
+      // late reply to an older turn supersedes nothing newer than itself.
+      const superseded: string[] = [];
+      for (const entry of this.state.askLedger)
+        if (entry.status === "pending" && Number(entry.turnId) < Number(turnId)) {
+          entry.status = "superseded";
+          superseded.push(entry.id);
+        }
       this.state.askLedger.push(...resolutions.map((r) => r.entry));
       this.state.compactions.push(...compactions);
-      // The turn is resolved, so the refusal it was carrying can no longer help anyone.
-      if (this.state.lastRejection?.turnId === turnId || !this.state.lastRejection?.turnId)
-        delete this.state.lastRejection;
+      // A reply was accepted, so whatever was refused before it is no longer the chat's state.
+      delete this.state.lastRejection;
       await this.store.commit(this.state, {
         type: "response_accepted",
         turnId,
         status: response.status,
         resolvedStale,
         patchPaths: review?.paths ?? [],
+        ...(superseded.length ? { supersededAsks: superseded } : {}),
       });
       // Lexical leniencies used to read a model-written diff, recorded only once it was admitted.
       if (relocated.length)
@@ -1004,6 +1235,10 @@ export class Engine {
         });
       return { response, turnId, resolvedStale, warnings };
     } catch (e) {
+      if (e instanceof AlreadyAccepted) {
+        await this.store.commit(this.state, { type: "candidate_duplicate", turnId: e.turnId });
+        throw e;
+      }
       const rejection = asRejection(e);
       if (bound) bound.attempts++;
       const envelope = rejectionEnvelope(rejection, {
@@ -1033,6 +1268,35 @@ export class Engine {
       });
       throw rejection;
     }
+  }
+  /**
+   * `edit.not_found` on a file this turn's own request carried as source: the current text is
+   * already in front of the model, so the advice is to copy from it, never to ask for it — an
+   * ask for it would be refused as a duplicate of that very item. Labels are compared only to
+   * choose advice, which authorizes nothing.
+   */
+  private inContext(rejection: ProtocolRejection, request: RequestEnvelope): ProtocolRejection {
+    const issues = rejection.issues.map((issue): RejectionIssue => {
+      const path = issue.detail?.path;
+      if (issue.code !== "edit.not_found" || typeof path !== "string") return issue;
+      const item = request.context.find(
+        (x) => x.kind === "source" && (x.label === path || x.label.startsWith(`${path}:`)),
+      );
+      if (!item) return issue;
+      const start = issue.detail?.closestStartLine;
+      const end = issue.detail?.closestEndLine;
+      return {
+        ...issue,
+        suggestions: [
+          `${path} is in turn ${request.turnId}'s own context as ${item.label}, and that item is its current text. Copy each find verbatim from it; it must occur exactly once. Do not ask for ${path} again.`,
+          ...(typeof start === "number" && typeof end === "number"
+            ? [`The closest region is lines ${start}-${end} of that item.`]
+            : []),
+          "Keep each find short: a few distinctive lines are enough.",
+        ],
+      };
+    });
+    return new ProtocolRejection(rejection.stage, issues);
   }
   /**
    * The copyable refusal. It is derived from the stored diagnostic rather than recomputed, so
@@ -1108,12 +1372,22 @@ export class Engine {
     // attached, and the model is told what it got; refusing would only cost a round trip. An
     // operator's own override is taken exactly as given.
     let supplied: string | undefined;
+    let suppliedBy: AskEntry["suppliedBy"];
     if (!override) {
       const asked = normalizeSelection(selection);
       const fitted = fitSelection(asked, await this.context.sourceLineCount(this.root, asked.path));
       if (selectionLabel(fitted) !== selectionLabel(asked)) {
         selection = fitted;
         supplied = selectionLabel(fitted);
+        suppliedBy = "eof";
+      }
+    } else if (entry.kind === "file") {
+      // The operator chose other coordinates for a file ask; the model is told what it got, or
+      // it would read the attachment as its own range and re-ask for the one it named.
+      const label = selectionLabel(normalizeSelection(override));
+      if (label !== entry.display) {
+        supplied = label;
+        suppliedBy = "operator";
       }
     }
     try {
@@ -1125,6 +1399,7 @@ export class Engine {
     }
     entry.status = "granted";
     if (supplied !== undefined) entry.supplied = supplied;
+    if (suppliedBy !== undefined) entry.suppliedBy = suppliedBy;
     await this.store.commit(this.state, {
       type: "ask_granted",
       id,
@@ -1291,13 +1566,29 @@ export class Engine {
     const fingerprints = await this.repository.fingerprintPaths(this.root, facts.paths);
     const result = await this.repository.checkPatch(this.root, this.state.activePatch);
     if (result.code)
-      throw new Error(`git apply check failed (${result.code}): ${result.stderr.trim()}`);
-    this.state.patchReview = { ...facts, fingerprints, checkedAt: new Date().toISOString() };
+      throw new Error(
+        `The patch no longer applies to the worktree (git apply --check exited ${result.code}): ${result.stderr.trim()}`,
+      );
+    // A re-check refreshes the gate, not the record of how the patch was made: created and
+    // deleted paths, loose matches, and warnings from acceptance still describe it.
+    this.state.patchReview = {
+      ...this.state.patchReview,
+      ...facts,
+      fingerprints,
+      checkedAt: new Date().toISOString(),
+    };
     await this.store.commit(this.state, {
       type: "patch_checked",
       turnId: this.state.activeRequest.turnId,
       paths: facts.paths,
     });
+  }
+  /** Whether the held review still describes the worktree: present, and no affected file moved. */
+  async reviewIsCurrent(): Promise<boolean> {
+    const review = this.state.patchReview;
+    if (!this.state.activePatch || !review) return false;
+    const current = await this.repository.fingerprintPaths(this.root, review.paths);
+    return canonicalize(current) === canonicalize(review.fingerprints);
   }
   async apply(): Promise<void> {
     const patch = this.state.activePatch,
@@ -1305,7 +1596,9 @@ export class Engine {
     if (!patch || !review) throw new Error("There is no checked active patch");
     const current = await this.repository.fingerprintPaths(this.root, review.paths);
     if (canonicalize(current) !== canonicalize(review.fingerprints))
-      throw new Error("Affected files changed since patch check; run /check again");
+      throw new Error(
+        "A file this patch touches changed after it was checked. Nothing was applied; choose Review & apply again to re-check it.",
+      );
     const result = await this.repository.applyPatch(this.root, patch);
     await this.store.commit(this.state, {
       type: "patch_applied",

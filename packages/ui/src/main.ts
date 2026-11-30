@@ -38,13 +38,13 @@ if (browser) document.body.classList.add("browser");
  * only on the operator's yes, copied bytes go to the clipboard, and an error is shown. Notices
  * arrive on the state stream, so every attached client sees them.
  */
-async function run(command: ClientCommand): Promise<void> {
+async function run(command: ClientCommand): Promise<boolean> {
   let result;
   try {
     result = await platform.command(command);
   } catch (cause) {
     showNotice((cause as Error).message, "danger");
-    return;
+    return false;
   }
   if (result.copy !== undefined)
     await platform
@@ -57,7 +57,7 @@ async function run(command: ClientCommand): Promise<void> {
       );
   if (!result.ok) {
     if (!result.notice) showNotice(result.error, "danger");
-    return;
+    return false;
   }
   if (result.accepted) {
     // The refusal case keeps the text: the turn stays open and a correction binds to it.
@@ -66,8 +66,13 @@ async function run(command: ClientCommand): Promise<void> {
     autosize(replyBox, 200);
     mode = null;
   }
-  if (result.confirm && (await confirmModal(result.confirm)))
-    await run({ ...command, confirmed: true } as ClientCommand);
+  if (result.confirm) {
+    if (!(await confirmModal(result.confirm))) return false;
+    // The token names what the dialog showed; the host refuses if that has changed since.
+    const token = result.confirm.token;
+    return run({ ...command, confirmed: true, ...(token ? { token } : {}) } as ClientCommand);
+  }
+  return true;
 }
 const post = (command: ClientCommand): void => void run(command);
 
@@ -247,17 +252,18 @@ messageBox.addEventListener("input", () => {
   autosize(messageBox, 200);
 });
 messageBox.addEventListener("keydown", (event) => {
-  // Enter sends and Shift+Enter breaks the line, as every chat composer does.
-  if (event.key !== "Enter" || event.shiftKey) return;
+  // Enter sends and Shift+Enter breaks the line, as every chat composer does. An IME still
+  // composing owns its Enter.
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   event.preventDefault();
-  send();
+  void send();
 });
 replyBox.addEventListener("input", () => {
   persist();
   autosize(replyBox, 200);
 });
 replyBox.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) accept();
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void accept();
 });
 // Plain text at the exact bytes the operator pasted, so no rich-text coercion can reach the
 // buffer that is posted: the raw artifact must be what they actually pasted.
@@ -270,20 +276,40 @@ replyBox.addEventListener("paste", (event) => {
   autosize(replyBox, 200);
 });
 
-function send(): void {
-  if (!state?.session) return;
+// One send and one accept at a time: a second Enter or click while the first is still in
+// flight would open a second dialog, or paste the same reply twice.
+let sending = false;
+let accepting = false;
+
+async function send(): Promise<void> {
+  if (!state?.session || sending) return;
   const typed = messageBox.value.trim();
   if (!typed && !state.task.trim()) return;
-  post({ type: "send", text: typed });
-  messageBox.value = "";
-  persist();
-  autosize(messageBox, 200);
+  sending = true;
+  let sent = false;
+  try {
+    sent = await run({ type: "send", text: typed });
+  } finally {
+    sending = false;
+  }
+  // A cancelled or refused send keeps what was typed.
+  if (!sent) return;
+  if (messageBox.value.trim() === typed) {
+    messageBox.value = "";
+    persist();
+    autosize(messageBox, 200);
+  }
   mode = null;
 }
 
-function accept(): void {
-  if (!replyBox.value) return;
-  post({ type: "accept", raw: replyBox.value });
+async function accept(): Promise<void> {
+  if (!replyBox.value || accepting) return;
+  accepting = true;
+  try {
+    await run({ type: "accept", raw: replyBox.value });
+  } finally {
+    accepting = false;
+  }
 }
 
 function currentMode(): "compose" | "reply" {
@@ -380,7 +406,10 @@ function operatorBubble(turn: OperatorTurnView): HTMLElement {
           : null,
         turn.builtAt ? el("span", { class: "time" }, clock(turn.builtAt)) : null,
       ),
-      el("div", { class: "tasktext" }, turn.task),
+      turn.taskChanged
+        ? el("div", { class: "tasktext" }, turn.task)
+        : el("div", { class: "hint", title: turn.task }, "Task unchanged — carried for reference"),
+      turn.message ? el("div", { class: "tasktext" }, turn.message) : null,
       turn.criteria.length
         ? el(
             "ul",
@@ -405,8 +434,11 @@ function operatorBubble(turn: OperatorTurnView): HTMLElement {
         { class: "composer-actions" },
         el(
           "span",
-          { class: "hint", title: "Only source context authorizes patch paths" },
-          `${turn.allowedPaths.length} authorized path(s) · ${turn.digest}`,
+          {
+            class: "hint",
+            title: `Editable paths: files this chat has been sent as source\n${turn.allowedPaths.join("\n")}`,
+          },
+          `${turn.allowedPaths.length} editable path(s) · ${turn.digest}`,
         ),
         el("span", { class: "spacer" }),
         turn.open
@@ -695,7 +727,15 @@ function renderFeedback(): void {
           el(
             "span",
             { class: "hint" },
-            "Your text is untouched and the message is still open. The raw bytes were kept either way.",
+            [
+              rejection.turnOpen
+                ? `Message ${rejection.turnId} is still open; a corrected reply binds to it.`
+                : "No message was left open by this refusal.",
+              rejection.carried ? "Your next message already told the model about it." : "",
+              "The raw bytes were kept either way.",
+            ]
+              .filter(Boolean)
+              .join(" "),
           ),
         )
       : null,
@@ -1122,7 +1162,11 @@ function renderComposer(): void {
           { class: "btn", type: "button", onClick: () => void readClipboard() },
           "⇤ Read clipboard",
         ),
-        el("button", { class: "btn btn-primary", type: "button", onClick: accept }, "Accept reply"),
+        el(
+          "button",
+          { class: "btn btn-primary", type: "button", onClick: () => void accept() },
+          "Accept reply",
+        ),
       ),
       el(
         "span",
@@ -1132,8 +1176,40 @@ function renderComposer(): void {
     );
     return;
   }
+  messageBox.placeholder = state.task.trim()
+    ? "Follow up — sent with the task, which stays as it is"
+    : "Describe what you want done…";
+  const taskLine = state.task.trim()
+    ? el(
+        "div",
+        { class: "composer-actions" },
+        el("span", { class: "hint" }, "Task"),
+        el("span", { class: "trunc", title: state.task }, state.task),
+        el("span", { class: "spacer" }),
+        el(
+          "button",
+          {
+            class: "btn btn-ghost btn-sm",
+            type: "button",
+            title: "Change the standing goal every message carries",
+            onClick: () =>
+              textModal(
+                "Task",
+                "The standing goal every message carries. What you type below follows up on it without replacing it.",
+                state?.task ?? "",
+                "Describe what you want done",
+                (next) => {
+                  if (next.trim()) post({ type: "setTask", text: next.trim() });
+                },
+              ),
+          },
+          "edit",
+        ),
+      )
+    : null;
   fill(
     composerHost,
+    taskLine,
     chips,
     el(
       "div",
@@ -1160,7 +1236,7 @@ function renderComposer(): void {
           class: "sendbtn",
           type: "button",
           title: "Copy this message for your web chat",
-          onClick: send,
+          onClick: () => void send(),
         },
         "↑",
       ),
@@ -1206,7 +1282,15 @@ function render(): void {
 platform.subscribe(
   (next) => {
     // A newer state wins; a state for another session (a switch) always replaces the old one.
-    if (state && next.version <= state.version && next.session?.id === state.session?.id) return;
+    // Versions count within one host process; a restarted host starts over, so a state from a
+    // different instance always wins.
+    if (
+      state &&
+      next.instance === state.instance &&
+      next.version <= state.version &&
+      next.session?.id === state.session?.id
+    )
+      return;
     state = next;
     const open = state.openTurns.length;
     if (open !== openCount) {

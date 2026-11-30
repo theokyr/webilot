@@ -19,14 +19,19 @@ Generated items use reserved labels:
 | Label | Kind | Priority | Content |
 | --- | --- | --- | --- |
 | `system:operator` | instruction | 100 | the optional operator-edited thin system prompt |
+| `operator:<turnId>` | instruction | 100 | what the operator says with this one message; the task stays the standing goal |
 | `skill:<name>` | instruction | 100 | a selected repository skill, reloaded at build time |
 | `continuation:<turnId>` | instruction | 100 | the verbatim continuation of an accepted `partial` response |
 | `policy:commands` | instruction | 100 | the argument-vector prefixes an operator may be offered |
 | `handoff:<sessionId8>@<turnId>` | evidence | 95 | locally derived memory of this session for a new chat |
+| `session:<turnId>` | evidence | 95 | where this message sits in its chat: the turn to answer, whether the task changed, what became of the last reply and its patch, and which earlier files stay editable |
 | `rejection:<turnId>` | evidence | 92 | the refusal a still-open turn last received, with its codes and suggestions |
 | `history:<turnId>` | evidence | 90 | one prior turn reduced to status, patched paths, and quoted summary |
-| `asks:<turnId>` | evidence | 80 | requests already refused in this session |
+| `asks:<turnId>` | evidence | 80 | asks refused or left unanswered since the last message, each reported once |
+| `ask-fitted:<askId>` | evidence | 80 | a granted file ask attached as other than it named: past the end of file, or the operator's own range |
+| `search:<askId>` | evidence | 80 | coordinates of a search the operator ran; no content |
 | `command:<askId>` | evidence | 80 | captured output of a command the operator ran |
+| `reference:<path>` | evidence | — | a read-only file from outside the repository; never editable |
 
 Skill and handoff files are not patch-authorized unless separately selected as source context.
 
@@ -80,15 +85,15 @@ Skill and handoff files are not patch-authorized unless separately selected as s
 }
 ```
 
-`system:operator` is optional request-level instruction text, capped at 2,000 characters and covered by `requestDigest` as a complete context item. New sessions use a deliberately thin default that distinguishes numbered source annotations from real file text and unified-diff coordinates. The operator may edit it or disable it by saving an empty value, in which case the item is omitted. When enabled it is required to fit whole rather than being silently dropped. It carries no patch authorization and has no provider-granted system-role authority.
+`system:operator` is optional request-level instruction text, capped at 2,000 characters and covered by `requestDigest` as a complete context item. New sessions use a deliberately thin default that teaches edit actions, the turn to answer, and what the harness's own evidence items mean. The operator may edit it or disable it by saving an empty value, in which case the item is omitted. When enabled it is required to fit whole rather than being silently dropped. It carries no patch authorization and has no provider-granted system-role authority.
 
-Skills use the existing context-item schema and do not version or extend the envelope. Skill IDs are request-local packing identifiers, token counts are approximate, and a complete item may be omitted when it does not fit. Only source context selected for patching appears in `constraints.allowedPaths`, and each entry is the selection's own normalized path rather than a value parsed back out of its display label.
+Skills use the existing context-item schema and do not version or extend the envelope. Skill IDs are request-local packing identifiers, token counts are approximate, and a complete item may be omitted when it does not fit. `constraints.allowedPaths` lists every repository path this chat has been sent as source: the source items of this request, and the paths earlier requests of the same chat carried, whose content is not repeated. Each entry is the harness's own normalized path rather than a value parsed back out of a display label. A new chat begun by a handoff starts with none.
 
 `constraints.forbiddenActions` states `execute_commands` while no local execution allowlist is configured and `execute_commands_locally` once one is, because in that configuration the model still executes nothing itself but a command it asks for may be run by the operator. A field that overstates the restriction would be worse than an absent one.
 
 ## Response
 
-The model names the turn it answers with `turnId` and includes `protocol`, `kind`, `status`, `summary`, `actions`, and `continuation`. `sessionId` and `requestDigest` are optional; when present they must agree with the turn, and a digest may be abbreviated to its first eight or more hexadecimal characters. A response that names no turn binds when exactly one turn is open, and the operator is told it was inferred. The harness stores every accepted response under the bound turn's full identity. One optional field is defined: `message`, up to 4,000 characters of prose addressed to the operator — the sentence that would accompany a question, a caveat, or a hand-back. `summary` stays the one-line headline; `message` is what a chat client renders as the model speaking. It is untrusted model text, it authorizes nothing, and it is shown as chat rather than as a harness statement. Every other unknown field is invalid.
+The model names the turn it answers with `turnId` and includes `protocol`, `kind`, `status`, `summary`, `actions`, and `continuation`. `sessionId` and `requestDigest` are optional; when present they must agree with the turn, and a digest may be abbreviated to its first eight or more lowercase hexadecimal characters. `turnId` is a string, copied exactly (`"0004"`, not `4`). A response that names no turn binds when exactly one turn is open, and the operator is told it was inferred. The harness stores every accepted response under the bound turn's full identity. One optional field is defined: `message`, up to 4,000 characters of prose addressed to the operator — the sentence that would accompany a question, a caveat, or a hand-back. `summary` stays the one-line headline; `message` is what a chat client renders as the model speaking. It is untrusted model text, it authorizes nothing, and it is shown as chat rather than as a harness statement. Every other unknown field is invalid.
 
 Files change through `edit`, `write`, and `delete` actions. The model says what text to change, and the harness locates it, renders the unified diff, and validates that diff with Git; a model never writes hunk headers or counts. See [Change Actions](#change-actions).
 
@@ -165,7 +170,7 @@ Paths are repository-relative. A path no source selection named may still be cha
 ]}
 ```
 
-A `file` ask names one repository-relative path and an optional inclusive line range; `end` may be `null` for a range through the current end of file. A glob is not a path and is refused. A `search` ask is a fixed string, never a regular expression, with an optional conservative repository-relative scope glob using `*`, `**`, or `?`; Git pathspec magic, absolute paths, traversal, and ambiguous `**` placement are refused. Search returns path, line, and a capped excerpt rather than file content. Ask identifiers come from the position of the ask in the accepted envelope; a model-supplied identifier is ignored. Granting a `file` ask adds an ordinary source selection, which is what authorizes its path on the next turn. A range running past the end of the file is granted as the lines that exist (one starting past the end slides back to end at the last line), and the next request carries an `ask-fitted:<askId>` evidence item saying what was asked and what was attached. Refusals are carried back in the `asks:<turnId>` evidence item so the same request is not repeated.
+A `file` ask names one repository-relative path and an optional inclusive line range; `end` may be `null` for a range through the current end of file. A glob is not a path and is refused. A `search` ask is a fixed string, never a regular expression, with an optional conservative repository-relative scope glob using `*`, `**`, or `?`; Git pathspec magic, absolute paths, traversal, and ambiguous `**` placement are refused. Search returns path, line, and a capped excerpt rather than file content. Ask identifiers come from the position of the ask in the accepted envelope; a model-supplied identifier is ignored. Granting a `file` ask adds an ordinary source selection, which is what authorizes its path on the next turn. A range running past the end of the file is granted as the lines that exist (one starting past the end slides back to end at the last line), and the next request carries an `ask-fitted:<askId>` evidence item saying what was asked and what was attached. An ask is pending only until the conversation moves past it: building the next request lapses whatever is still pending, and an accepted reply to a later turn supersedes what an earlier turn's reply left pending. Refused and lapsed asks are reported once, in the next request's `asks:<turnId>` evidence item; a `duplicate` refusal means the bound turn's own context already held the item.
 
 ### Command Asks
 
@@ -200,11 +205,11 @@ A refused candidate leaves every open turn unchanged, so the harness can say wha
   "stage": "policy",
   "errors": [
     {
-      "code": "patch.path_unauthorized",
-      "message": "Unauthorized patch path: src/other.ts",
-      "detail": { "path": "src/other.ts", "allowedPaths": ["src/review.ts"] },
+      "code": "edit.not_found",
+      "message": "Find text does not occur in src/review.ts (action 0, edit 0)",
+      "detail": { "path": "src/review.ts", "action": 0, "edit": 0 },
       "suggestions": [
-        "Only src/review.ts may be patched this turn. Patch one of those, or return status needs_context with a request_context file ask for src/other.ts."
+        "src/review.ts is in turn 0004's own context as src/review.ts, and that item is its current text. Copy each find verbatim from it; it must occur exactly once. Do not ask for src/review.ts again."
       ]
     }
   ],
@@ -232,7 +237,7 @@ Each entry in `errors` carries an enumerated `code`, the harness's own sentence,
 
 `suggestions` are emitted only where the harness can derive the correction from what it already holds: the digest it recorded, the paths it authorized, the counts a hunk header declared, the coordinates Git reported. An empty array is the honest answer when it cannot, and is never padded with a guess. A suggestion is advice, not authority: it grants no path, opens no turn, and is judged like any other content when the corrected response arrives.
 
-A rejection contains no repository content beyond what that turn already disclosed, and Webilot never sends one on its own. The notice is offered to the operator, who chooses whether to paste it. The refusal is also carried into the next request the session builds, as a `rejection:<turnId>` evidence item, so a model that never saw the notice still learns what was refused; it is dropped as soon as its turn is answered, discarded, or expired.
+A rejection contains no repository content beyond what that turn already disclosed, and Webilot never sends one on its own. The notice is offered to the operator, who chooses whether to paste it. The refusal is also carried into the next request the session builds, once, as a `rejection:<turnId>` evidence item, so a model that never saw the notice still learns what was refused. That item names the new request's turn as the one to answer, so the model folds its correction into that answer rather than replaying the refused identity. Accepting any reply clears it.
 
 ## Transport Repair
 

@@ -107,7 +107,8 @@ test("a stale open turn is judged by its own request, not the newest one", async
     await later.addSelection({ path: "b.txt" });
     await later.addSelection({ path: "c.txt" });
     const newest = (await later.buildRequest()).request;
-    assert.deepEqual(newest.constraints.allowedPaths, ["b.txt", "c.txt"]);
+    // a.txt's bytes are not resent, but the chat holds them, so it stays editable.
+    assert.deepEqual(newest.constraints.allowedPaths, ["b.txt", "c.txt", "a.txt"]);
     assert.deepEqual(ids(later), [stale.turnId, newest.turnId]);
     // Two files sit inside the newest turn's limit of five; only the stale turn's own limit
     // of one refuses them, so this message can come from nowhere else.
@@ -122,7 +123,7 @@ test("a stale open turn is judged by its own request, not the newest one", async
       ),
       /limit is 1/,
     );
-    // a.txt is authorized by the stale turn alone; the newest turn dropped it.
+    // The stale reply is judged by the stale turn's own request.
     const accepted = await later.receive(
       frame(
         reply(stale, [{ type: "patch", summary: "a", unifiedDiff: diff("a.txt", "old", "new") }]),

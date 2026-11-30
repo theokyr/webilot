@@ -271,6 +271,10 @@ export class SessionStore implements SessionStorePort {
     // defaults; a present-but-wrong shape is still malformed.
     if (state.references !== undefined && !Array.isArray(state.references))
       throw new Error("Malformed session projection");
+    if (state.chatPaths !== undefined && !Array.isArray(state.chatPaths))
+      throw new Error("Malformed session projection");
+    if (state.taskSetAt !== undefined && typeof state.taskSetAt !== "string")
+      throw new Error("Malformed session projection");
     if (state.selectedSkills === undefined) state.selectedSkills = [];
     else if (!Array.isArray(state.selectedSkills)) throw new Error("Malformed session projection");
     if (state.systemPrompt === undefined) state.systemPrompt = DEFAULT_SYSTEM_PROMPT;

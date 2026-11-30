@@ -79,6 +79,10 @@ export interface ActionCardView {
 export interface OperatorTurnView {
   turnId: string;
   task: string;
+  /** The operator's own words for this one message, when there were any. */
+  message?: string;
+  /** False when this message repeated a task an earlier message already sent. */
+  taskChanged: boolean;
   criteria: string[];
   templateId: string;
   items: PackedItemView[];
@@ -120,6 +124,10 @@ export interface RejectionErrorView {
 export interface RejectionView {
   stage: string;
   turnId?: string;
+  /** The refused turn is still open, so a corrected reply can bind to it. */
+  turnOpen: boolean;
+  /** A built message already carried this refusal to the model. */
+  carried: boolean;
   message: string;
   errors: RejectionErrorView[];
   /** A harness-stage refusal is local diagnosis; there is nothing useful to paste back. */
@@ -156,6 +164,11 @@ export interface RepoView {
 
 export interface ChatState {
   type: "state";
+  /**
+   * Which host process produced this state. `version` counts within one process only, so a
+   * client compares versions only between states of the same instance.
+   */
+  instance: string;
   version: number;
   busy: boolean;
   connected: boolean;
@@ -163,7 +176,10 @@ export interface ChatState {
   reason?: string;
   session: { id: string; label: string; epoch: number; epochStart: string } | null;
   repo: RepoView | null;
-  /** Every pending ask across the session, newest turn first. */
+  /**
+   * Every pending ask, newest turn first. Building a message lapses whatever is still pending
+   * and a later reply supersedes older asks, so this is exactly what one gesture may answer.
+   */
   pendingAsks: PendingAskView[];
   task: string;
   chips: ChipView[];
@@ -199,6 +215,11 @@ export interface Confirm {
   detail: string;
   action: string;
   danger?: boolean;
+  /**
+   * Echoed back with `confirmed: true`. It names exactly what the dialog showed — the request
+   * digest of a send, the patch of an apply — and the host refuses if that has since changed.
+   */
+  token?: string;
 }
 
 export const REFUSALS = [
@@ -213,7 +234,13 @@ export type RefusalValue = (typeof REFUSALS)[number]["value"];
 
 /** Gestures a client sends to the host. Every one names its repository through the channel it rides. */
 export type ClientCommand =
-  | { type: "send"; text: string; confirmed?: boolean }
+  /**
+   * The next message. With no task set, `text` becomes the task; otherwise it is this turn's
+   * operator message and the task stays as it is.
+   */
+  | { type: "send"; text: string; confirmed?: boolean; token?: string }
+  /** Replaces the standing task. An empty text is refused. */
+  | { type: "setTask"; text: string }
   | { type: "accept"; raw: string }
   | { type: "setCriteria"; lines: string[] }
   | { type: "setSystemPrompt"; text: string }
@@ -232,7 +259,7 @@ export type ClientCommand =
   | { type: "clearContext" }
   | { type: "copyTurn"; turnId: string; confirmed?: boolean }
   | { type: "discardTurn"; turnId: string; confirmed?: boolean }
-  | { type: "applyPatch"; confirmed?: boolean }
+  | { type: "applyPatch"; confirmed?: boolean; token?: string }
   | { type: "grantAsk"; id: string }
   | { type: "grantAllAsks" }
   /** Every pending ask answered at once: file asks granted, unrun searches run. */
@@ -304,6 +331,7 @@ export interface QueryResults {
 /** Every command type, in a fixed order. Also the input to the host compatibility fingerprint. */
 export const COMMAND_TYPES: readonly ClientCommand["type"][] = [
   "send",
+  "setTask",
   "accept",
   "setCriteria",
   "setSystemPrompt",

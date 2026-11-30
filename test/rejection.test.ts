@@ -101,9 +101,20 @@ test("a refusal rides into the next request as evidence and is dropped once the 
     const carried = next.context.find((item) => item.label === `rejection:${first.turnId}`);
     assert.equal(carried?.kind, "evidence");
     assert.match(carried!.content, /edit\.not_found/);
-    assert.match(carried!.content, /still open/);
+    // The model is pointed at the turn being built, not back at the refused one.
+    assert.match(
+      carried!.content,
+      new RegExp(`answer it with turnId ${next.turnId}, not ${first.turnId}`),
+    );
     // Evidence never authorizes: the carried refusal names b.txt and must not widen the turn.
     assert.deepEqual(next.constraints.allowedPaths, ["a.txt"]);
+    assert.equal(engine.state.lastRejection?.carriedIn, next.turnId);
+    // Reported once: a further build does not repeat it while the turn is still open.
+    const repeat = (await engine.buildRequest()).request;
+    assert.equal(
+      repeat.context.some((item) => item.label.startsWith("rejection:")),
+      false,
+    );
 
     await engine.receive(frame(reply(first, [{ type: "note", text: "n" }])));
     assert.equal(engine.state.lastRejection, undefined);

@@ -33,7 +33,7 @@ export interface RequestArtifact {
   task: string;
   acceptanceCriteria: string[];
   constraints: { maxFiles: number; maxOutputTokens: number; allowedPaths: string[] };
-  context: { kind: string; label: string; estimatedTokens: number }[];
+  context: { kind: string; label: string; estimatedTokens: number; content?: string }[];
 }
 
 export interface ResponseArtifact {
@@ -194,6 +194,8 @@ export function actionCards(
   state: SessionState,
   activeReviewedTurn: string | undefined,
   applied: boolean,
+  /** The turn whose patch is held, reviewed or not: apply re-checks a review that went stale. */
+  activePatchTurn: string | undefined = activeReviewedTurn,
 ): ActionCardView[] {
   const turnId = response.turnId;
   const firstChange = response.actions.findIndex(
@@ -213,7 +215,8 @@ export function actionCards(
         // the first change card carries it; the model's own diff is shown only where no review is held.
         const review = activeReviewedTurn === turnId ? state.patchReview : undefined;
         const first = index === firstChange;
-        const reviewed = first && review && state.activePatch ? state.activePatch : undefined;
+        const held = first && activePatchTurn === turnId ? state.activePatch : undefined;
+        const reviewed = held;
         const shown = reviewed ?? (action.type === "patch" ? action.unifiedDiff : undefined);
         const stats = shown ? diffStats(shown) : undefined;
         const target =
@@ -269,7 +272,7 @@ export function actionCards(
           diff: shown ? diffLines(shown) : [],
           // An applied patch retires its buttons: the worktree already contains the change, so
           // the preview would stage patched files and git would rightly refuse the re-apply.
-          offerApply: first && Boolean(review) && !applied,
+          offerApply: first && activePatchTurn === turnId && !applied,
         };
       }
       case "request_context": {
@@ -303,7 +306,7 @@ export function actionCards(
               chatLiteral("argv", action.argv.map((value, i) => `${i}  ${value}`).join("\n")),
               local(
                 "note",
-                "Webilot does not sandbox. Nothing runs from this sidebar; approve an exact argument vector, or attach output, in the terminal or the web console.",
+                "Webilot does not sandbox and runs nothing from this chat. Run the vector yourself if you choose, and paste what matters into your next message; or refuse the ask.",
               ),
             ],
           ),
@@ -354,6 +357,8 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
   const facts = turnFacts(sources.events);
   const open = new Map(sources.state.openTurns.map((turn) => [turn.turnId, turn]));
   const reviewed = sources.state.patchReview ? sources.state.activeRequest?.turnId : undefined;
+  const patchTurn = sources.state.activePatch ? sources.state.activeRequest?.turnId : undefined;
+  let previousTask: string | undefined;
   const views: TurnView[] = [];
   for (const turnId of turnIds(sources.events)) {
     const at = facts.get(turnId) ?? { ...NOTHING };
@@ -361,9 +366,12 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
     try {
       const request = JSON.parse(await sources.read(turnId, "request.json")) as RequestArtifact;
       const openTurn = open.get(turnId);
+      const message = request.context.find((item) => item.label === `operator:${turnId}`)?.content;
       const operator: OperatorTurnView = {
         turnId,
         task: request.task,
+        ...(message ? { message } : {}),
+        taskChanged: request.task !== previousTask,
         criteria: request.acceptanceCriteria,
         templateId: sources.templateIdOf(request.template) ?? "template",
         items: request.context.map((item) => ({
@@ -381,6 +389,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
         ...(openTurn?.destination ? { destination: openTurn.destination } : {}),
       };
       view.operator = operator;
+      previousTask = request.task;
     } catch (cause) {
       view.error = `This request artifact is unreadable: ${String(cause)}`;
     }
@@ -394,7 +403,7 @@ export async function buildTranscript(sources: TranscriptSources): Promise<TurnV
         stale: at.stale,
         applied: at.applied,
         ...(at.answeredAt ? { answeredAt: at.answeredAt } : {}),
-        actions: actionCards(response, sources.state, reviewed, at.applied),
+        actions: actionCards(response, sources.state, reviewed, at.applied, patchTurn),
         ...(response.continuation === null ? {} : { continuation: response.continuation }),
       };
       view.model = model;

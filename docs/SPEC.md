@@ -113,6 +113,8 @@ A session has an immutable protocol ID and MAY have a mutable local name. State 
 
 Source selections are the staging area for the next message, and a successful build consumes them: after the request artifact and its `request_built` event are recorded, the selections MUST be cleared with their own `context_consumed` event naming the turn and the consumed labels. Consumption is not a selection change in the sense above — it MUST NOT invalidate the projection the build just wrote — and it MUST NOT depend on the status of any later reply: the persisted request, not the staging area, authorizes that turn's patches and re-copies. Skill selections, template, task, and system prompt persist across builds. A compaction build packs turn history instead of source and MUST consume nothing.
 
+Consumption spends bytes, not authority. The chat that received a request still holds every source item it carried, so each path a build packed as source MUST be recorded in the session's `chatPaths` with the turn that sent it, and every later request of the same chat epoch MUST list those paths in `allowedPaths` without resending their content. Arming a handoff starts a new chat that holds none of them and MUST clear `chatPaths`. Projections written before `chatPaths` existed load with none.
+
 `activeRequest` names the request that authorized the currently accepted response and patch. It is not the outstanding request; outstanding requests are enumerated by `openTurns`.
 
 Chat-epoch metadata is local operator affordance. It MUST NOT enter a protocol envelope, for the same reason a local session name MUST NOT.
@@ -174,7 +176,7 @@ A request contains:
 
 The digest MUST be lowercase SHA-256 over the UTF-8 bytes of the request object before `requestDigest` is attached, serialized using the JSON Canonicalization Scheme defined by RFC 8785. Implementations MUST reject strings that cannot be represented as valid Unicode before canonicalization and MUST NOT apply an additional Unicode-normalization transform. The digest is a request correlation and replay-binding value, not a signature or proof that the outbound request was delivered without alteration.
 
-`allowedPaths` MUST derive solely from source selections included for the request; it records what the model was shown and marks every other changed path as unselected. Instruction/skill context MUST NOT count as selection. Labels and content MUST use repository-relative paths and MUST NOT disclose the absolute repository root.
+`allowedPaths` MUST derive solely from source the chat was shown: the source selections included in this request, plus the `chatPaths` earlier requests of the same chat epoch carried (§5.1). It records what the model was shown and marks every other changed path as unselected; it MUST NOT be derived by re-parsing any label. Instruction/skill context MUST NOT count as selection. Labels and content MUST use repository-relative paths and MUST NOT disclose the absolute repository root.
 
 When enabled, the system prompt MUST be packed whole as a required priority-100 instruction context item labeled `system:operator`, MUST be covered by `requestDigest`, and MUST NOT authorize a patch path. It MUST be omitted when disabled. The reference default SHOULD remain thin and address transport- and diff-shape mistakes rather than duplicate the task or template. A browser adapter MUST NOT imply that request-level text has provider-granted system-role authority.
 
@@ -228,13 +230,17 @@ A glob MUST NOT appear as a `file` ask path and MUST NOT expand into selections.
 
 Search MUST be fixed-string, never regular-expression: a model-supplied pattern is an unreviewable disclosure filter and an unbounded-backtracking hazard. Results MUST be path, line, and a byte-capped excerpt.
 
-Granting a `file` ask MUST proceed through ordinary source selection, so authorization continues to derive only from selected source context. Approving one ask MUST NOT discard the remaining asks of the response that carried them: the ask ledger and the persisted response artifact, not the accepted-response slot, are the authority for resolving them. An ask naming an already-selected item — or an item the bound turn's own request already packed as source, judged by exact generated label so the comparison can only refuse, never authorize — MUST resolve as a duplicate. Two pending asks resolving to one coordinate both grant; the selection exists once, and the second grant is satisfied rather than an error.
+Granting a `file` ask MUST proceed through ordinary source selection, so authorization continues to derive only from source the chat was shown (§9). Approving one ask MUST NOT discard the remaining asks of the response that carried them: the ask ledger and the persisted response artifact, not the accepted-response slot, are the authority for resolving them. An ask naming an already-selected item — or an item the bound turn's own request already packed as source, judged by exact generated label so the comparison can only refuse, never authorize — MUST resolve as a duplicate. Two pending asks resolving to one coordinate both grant; the selection exists once, and the second grant is satisfied rather than an error.
+
+An ask is pending only until the conversation moves past it. Building a request MUST mark every still-pending ask `lapsed`, except a search ask whose hits that request carried, which becomes `answered`; accepting a reply to turn N MUST mark every ask still pending from a turn before N `superseded`, while a late reply to an older turn supersedes nothing newer than itself. Lapsed and superseded asks MUST NOT be granted. Refused and lapsed asks are reported to the model exactly once, in the next built request's `asks:<turnId>` evidence item, which explains each outcome (a `duplicate` names the turn whose own context already held it) and is not a required item. The `asks:` item MUST NOT carry a standing prohibition across turns, because a file the model was refused may since have changed.
+
+When an operator grants a `file` ask with coordinates other than the ask named, or a range is fitted to the file's end, the next request MUST carry an `ask-fitted:<askId>` evidence item saying what was asked and what was attached.
 
 A `file` ask whose line range runs past the end of the file MUST NOT be refused for that alone. The grant MUST attach the part of the range the file has — a range starting inside the file is cut at its last line, and one starting past it slides back, keeping its width, to end at the last line — and MUST record the attached label on the ask entry and the `ask_granted` event. The next built request MUST carry, once, an `ask-fitted:<askId>` evidence item naming what was asked and what was attached, retired like other ask evidence once a built request has packed it; the operator MUST be told the same at grant. The fitted range names only lines the file has, so the attached item carries the EOF marker and authorizes no path beyond the one the ask named. An operator's own explicit coordinate (a picked search hit) is never fitted.
 
 A UI MAY offer granting every pending `file` ask in one operator gesture. Each grant in that gesture MUST proceed through ordinary source selection exactly as an individual grant would, a per-ask local failure MUST skip that ask and be reported rather than abort the rest, and the gesture MUST NOT touch search or command asks, which keep their own explicit flows.
 
-Every surface that renders a pending ask MUST offer at least one real action for it: a `file` ask grants or denies, a `search` ask searches locally or denies, and a `command` ask denies wherever execution or output attachment is unavailable. Rendering a pending ask with no affordance, or an affordance that does not function, is advertising the harness cannot honor. Running a search leaves the ask pending; granting it takes an explicit operator-picked coordinate, and each returned hit SHOULD be offered as one such coordinate. A client MAY run a reply's search asks as soon as it is accepted; it MUST then answer the accept, and publish the state carrying the accepted reply, before any search runs, and run each search as its own queued step that republishes the state, so a later command waits for at most one search. The summary arrives as a notice on the state stream, and a search the operator ran, granted, or denied meanwhile is skipped.
+The set of pending asks a client shows MUST be exactly the set a grant-all gesture acts on; with the lifecycle above, that is every pending ask in the ledger, newest turn first. Every surface that renders a pending ask MUST offer at least one real action for it: a `file` ask grants or denies, a `search` ask searches locally or denies, and a `command` ask denies wherever execution or output attachment is unavailable. Rendering a pending ask with no affordance, or an affordance that does not function, is advertising the harness cannot honor. Running a search leaves the ask pending; granting it takes an explicit operator-picked coordinate, and each returned hit SHOULD be offered as one such coordinate. A client MAY run a reply's search asks as soon as it is accepted; it MUST then answer the accept, and publish the state carrying the accepted reply, before any search runs, and run each search as its own queued step that republishes the state, so a later command waits for at most one search. The summary arrives as a notice on the state stream, and a search the operator ran, granted, or denied meanwhile is skipped.
 
 Running a search answers the ask's question even while the ask stays pending, so the hit list MUST persist on the ask entry and MUST be packed into the next built request as a `search:<askId>` evidence item — coordinates and byte-capped excerpts only, never file content, and an empty list packs as an explicit no-match answer. Like command output, a carried hit list MUST be retired once a built request has packed it, and a re-run search replaces the persisted hits and makes them eligible to travel again. The evidence item authorizes no path; reading a hit still takes an ordinary granted selection.
 
@@ -288,7 +294,11 @@ A suggestion MUST be derived from what the harness already holds: the digest it 
 
 A rejection MUST NOT disclose repository content beyond what the turn it names already disclosed, and it MUST NOT be transmitted by the harness. An implementation SHOULD place the notice on the local clipboard as part of reporting the refusal, so recovering from one is a single gesture; transmitting it remains the operator's act of pasting, and each disclosure MUST append its own event. A clipboard failure MUST be reported and MUST leave the notice retrievable by an explicit command.
 
-The most recent refusal MUST also be available to the next request the session builds, as a `rejection:<turnId>` evidence item, so a model that never received the notice still learns what was refused. It MUST NOT authorize any path, and it MUST be dropped once the turn it describes is accepted, discarded, or expired.
+The most recent refusal MUST also be carried by the next request the session builds, as a `rejection:<turnId>` evidence item, so a model that never received the notice still learns what was refused. The item MUST name the turn being built as the one to answer, so a model does not replay the refused turn's identity from inside a newer message. It is carried once: the build records `carriedIn` and later builds omit it. It MUST NOT authorize any path, and the stored refusal MUST be cleared when any reply is accepted, or when its turn is discarded or expires.
+
+A `edit.not_found` on a file the bound turn's own request carried as source MUST advise copying from that item, never asking for the file, because such an ask resolves as a duplicate (§6.4).
+
+A candidate byte-identical to the raw text of the reply already accepted for the turn it names is a duplicate submission, not a refusal. It MUST still leave its inbox artifact and receipt, MUST be recorded as `candidate_duplicate`, and MUST NOT store a rejection, alter any turn, or place anything on the clipboard.
 
 ## 7. Templates And Tasks
 
@@ -297,6 +307,12 @@ The reference workflow exposes `implement`, `investigate`, `explain`, `repair-pa
 Changing task, criteria, system prompt, template, source selection, or skill selection after a request is built MUST invalidate the previous packing projection and the accepted response, patch, and patch review. It MUST NOT discard open turns. Building, rather than merely receiving, allocates the next turn and consumes the staged source selections per §5.1. Re-copying an already-built request MUST NOT allocate a turn and MUST NOT consume anything.
 
 Changing the task MUST clear any carried continuation, because a continuation written for an abandoned task would otherwise ride into an unrelated request.
+
+The task is the session's standing goal; it is not the chat's last message. A client's composer sets the task only while none is set. After that, typed text is the operator's message for the next turn only: it MUST be packed as a required priority-100 instruction item labelled `operator:<turnId>`, MUST NOT replace the task, and MUST NOT be carried into a later request. The task is replaced only by an explicit task-editing gesture, which records the turn it was set for (`taskSetAt`).
+
+Every request after the first of a chat epoch MUST carry a required `session:<turnId>` evidence item, derived from the event log, that names the turn to answer, says whether the task changed with this message or is carried from an earlier one, reports the last accepted reply's status and whether its patch was applied, and lists the `chatPaths` editable without their content.
+
+A send gesture MUST NOT change the session before the operator confirms it: the confirmation is computed from a preview of the draft, a cancelled confirmation leaves the task, the accepted patch, and every selection untouched, and the confirmation carries the previewed `requestDigest` as a token. A build given that token MUST refuse, before writing or allocating anything, if the request it would produce has a different digest. An apply confirmation likewise carries the digest of the patch it showed and MUST refuse a different held patch. An apply whose review the worktree has moved past MUST re-run the check before asking for confirmation and say so, rather than refusing with no remedy.
 
 Short task text can be set directly in the terminal. Long task editing MAY use `$VISUAL` and then `$EDITOR`. An editor failure MUST be reported and recorded without corrupting the previous task.
 
@@ -348,16 +364,17 @@ The configured context capacity is allocated in this order:
 4. Consider selected skills and explicit source context in priority order.
 5. Include a whole item if it fits; otherwise record it as omitted.
 
-The packer MUST NOT cut an item, envelope, source excerpt, or skill to fit. Every adapter, including non-interactive ones, MUST surface the omission list; a programmatic caller emitting only the request on standard output MUST report omissions on standard error. Token counts are estimates and MUST be presented as estimates. Included and omitted projections MUST be visible before transport. If any selected source item does not fit, request construction MUST fail with an operator-visible list of those selections; it MUST NOT silently narrow `allowedPaths`. If a required generated item — an armed handoff or the carried refusal ledger — does not fit, request construction MUST fail for the same reason and with the same visibility. Omitted instruction or skill items MUST produce a prominent warning requiring explicit operator confirmation before clipboard transport. Budget failure MUST not produce malformed or misleading envelopes.
+The packer MUST NOT cut an item, envelope, source excerpt, or skill to fit. Every adapter, including non-interactive ones, MUST surface the omission list; a programmatic caller emitting only the request on standard output MUST report omissions on standard error. Token counts are estimates and MUST be presented as estimates. Included and omitted projections MUST be visible before transport. If any selected source item does not fit, request construction MUST fail with an operator-visible list of those selections; it MUST NOT silently narrow `allowedPaths`. If a required generated item — an armed handoff, the operator message, the session orientation, or a carried rejection — does not fit, request construction MUST fail for the same reason and with the same visibility. Omitted instruction or skill items MUST produce a prominent warning requiring explicit operator confirmation before clipboard transport. Budget failure MUST not produce malformed or misleading envelopes.
 
 Item priorities are:
 
 | Priority | Items |
 | --- | --- |
-| 100 | selected skills, a carried continuation, the command policy statement |
-| 95 | an armed handoff |
+| 100 | the system prompt, the operator message, selected skills, a carried continuation, the command policy statement |
+| 95 | an armed handoff, the session orientation |
+| 92 | a carried rejection |
 | 90 | selected source context, packed turn history |
-| 80 | the refusal ledger, attached command output |
+| 80 | the once-only ask-outcome report, fitted-ask notices, search hits, attached command output |
 
 ## 11. Request Construction
 
@@ -580,10 +597,16 @@ Focused behavioral tests SHOULD cover at least:
 - re-copy allocating no turn, and a stale open turn resolving against its own `allowedPaths`;
 - an unbound candidate still leaving an inbox artifact and a receipt event;
 - a coded diagnostic for each refusing stage, with the facts it claims and a suggestion only where one is derivable;
-- a refusal carried into the next request as non-authorizing evidence and dropped once its turn resolves;
+- a refusal carried once into the next request as non-authorizing evidence that names the turn being built, and cleared when any reply is accepted;
+- a byte-identical re-paste of an accepted reply recorded as a duplicate, not a rejection;
+- `edit.not_found` advice that points at the turn's own source item rather than at an ask;
 - an operator-facing `message` on a response, and a note carrying exactly one of its two spellings;
 - rejection of a discarded turn's reply, and `turn_expired` at the open-turn cap;
-- legacy untyped ask normalization, refusal-ledger carry-forward, and rejection of a glob as a `file` ask path;
+- legacy untyped ask normalization, once-only reporting of refused and lapsed asks, and rejection of a glob as a `file` ask path;
+- asks lapsing when a request is built and superseded by a later turn's reply, so grant-all acts only on what is shown;
+- earlier chat paths staying in `allowedPaths` without resent content, and a handoff clearing them;
+- an operator message packed beside an unchanged task, and the session orientation reporting task change and patch application;
+- a cancelled send changing nothing, and a confirmed send or apply refusing when what it showed has changed;
 - `coveredTurns` rejection naming an unsupplied turn;
 - build failure when a required handoff does not fit, and a handoff authorizing no path;
 - command policy rejection of shell metacharacters, absolute and relative program paths, and non-allowlisted programs;

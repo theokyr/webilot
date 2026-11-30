@@ -89,7 +89,7 @@ export function frameRejection(raw: string): ProtocolRejection {
         detail: { firstCharacter: trimmed.slice(0, 1) || "(empty)" },
         suggestions: [
           "Emit the envelope as raw JSON starting with { and ending with }, or wrap it in one code block opened by exactly ```json.",
-          "Remove every sentence outside the envelope. Explanation belongs in the summary field or a note action.",
+          "Remove every sentence outside the envelope. Prose for the operator belongs in the message field.",
         ],
       },
     );
@@ -98,7 +98,7 @@ export function frameRejection(raw: string): ProtocolRejection {
   ];
   if (fences > 2)
     suggestions.push(
-      `The text contains ${fences} backtick fences. Nested fences are not accepted; a diff belongs inside the unifiedDiff string, not inside a second block.`,
+      `The text contains ${fences} backtick fences. Nested fences are not accepted; file text belongs inside a JSON string (find, replace, or content), not inside a second block. Raw JSON with no fence avoids the collision entirely.`,
     );
   else if (!/```json\r?\n/.test(trimmed))
     suggestions.push("The opening line must be exactly ```json — no other label and no spaces.");
@@ -134,7 +134,7 @@ export function parseRejection(
       "The document ended early. Return status partial with a continuation instead of truncating the envelope.",
     );
   suggestions.push(
-    "Real newlines inside unifiedDiff must be \\n escapes, and a backslash in the diff body must itself be escaped as \\\\.",
+    "Real newlines inside find, replace, and content strings must be \\n escapes, and a backslash in file text must itself be escaped as \\\\.",
   );
   return reject(
     "json",
@@ -255,14 +255,14 @@ export function schemaRejection(error: z.ZodError): ProtocolRejection {
       return issue("schema.unknown_field", `Unknown field at ${at}: ${raw.keys.join(", ")}`, {
         detail: { at, fields: raw.keys },
         suggestions: [
-          `Remove ${raw.keys.map((k) => `\`${k}\``).join(", ")}. A webilot/1 response rejects fields it does not define; extra commentary belongs in summary or a note action.`,
+          `Remove ${raw.keys.map((k) => `\`${k}\``).join(", ")}. A webilot/1 response rejects fields it does not define; prose for the operator belongs in the message field.`,
         ],
       });
     if (raw.code === "invalid_type" && raw.received === "undefined")
       return issue("schema.missing_field", `Missing required field at ${at}`, {
         detail: { at, expected: String(raw.expected) },
         suggestions: [
-          `Add ${at} as ${String(raw.expected)}. Every response carries protocol, kind, sessionId, turnId, requestDigest, status, summary, actions, and continuation.`,
+          `Add ${at} as ${String(raw.expected)}. Every response carries protocol, kind, turnId, status, summary, actions, and continuation; sessionId and requestDigest are optional.`,
         ],
       });
     if (raw.code === "invalid_union_discriminator" || raw.code === "invalid_enum_value") {
@@ -300,33 +300,31 @@ const APPLY: Array<[RegExp, (m: RegExpExecArray) => string[]]> = [
   [
     /error: patch failed: (\S+):(\d+)/,
     (m) => [
-      `Git could not place a hunk at ${m[1]}:${m[2]}: the context lines around it do not match the file on disk.`,
-      "Line numbers in a source excerpt are annotations, not file text. Hunk headers and context must use the file's own bytes.",
-      `Request the current text with a request_context file ask for ${m[1]} around line ${m[2]} rather than re-guessing the context.`,
+      `The change to ${m[1]} near line ${m[2]} no longer matches the file on disk, which changed after your find text was located.`,
+      `Re-read ${m[1]} with a request_context file ask around line ${m[2]} rather than re-guessing its text.`,
     ],
   ],
   [
     /error: (\S+): No such file or directory/,
     (m) => [
-      `${m[1]} does not exist in the worktree. Protocol 1 authorizes no file creation, so patch an existing authorized path instead.`,
+      `${m[1]} does not exist in the worktree. Create it with a write action, or edit a file that exists.`,
     ],
   ],
   [
     /error: (\S+): does not exist in index/,
-    (m) => [`${m[1]} is not tracked by Git. Only tracked, authorized paths can be patched.`],
+    (m) => [
+      `${m[1]} is not tracked by Git. Create it with a write action or change a tracked file instead.`,
+    ],
   ],
   [
     /corrupt patch at line (\d+)/,
-    (m) => [
-      `Git found the diff malformed at line ${m[1]} of the patch. Recount the hunk header: the old count is the number of ' ' and '-' body lines, and the new count is the number of ' ' and '+' body lines.`,
-      "Every body line must begin with a space, a plus, or a minus. A blank context line is a single space, never an empty line.",
+    () => [
+      "Git found the diff the harness rendered malformed. Prefer edit actions with short verbatim find text over a patch action.",
     ],
   ],
   [
     /trailing whitespace|whitespace error/,
-    () => [
-      "The patch introduces trailing whitespace, which is checked with --whitespace=error-all. Remove it from the added lines.",
-    ],
+    () => ["The change introduces trailing whitespace. Remove it from the replacement text."],
   ],
 ];
 
@@ -342,7 +340,7 @@ export function gitRejection(code: number, stderr: string): ProtocolRejection {
     suggestions: suggestions.length
       ? suggestions.slice(0, 4)
       : [
-          "Re-derive the diff from the exact bytes of the authorized source excerpt, including its final-newline marker.",
+          "Copy find text verbatim from the file's current content in this chat, and keep each find short and unique.",
         ],
   });
 }
@@ -403,18 +401,20 @@ export function rejectionEnvelope(
 export function rejectionContextItem(
   stored: StoredRejection,
   index: number,
+  /** The turn the request carrying this item allocates; the one the model must answer now. */
+  turnId: string,
 ): ContextItem | undefined {
   const envelope = stored.envelope;
   if (envelope.stage === "harness") return undefined;
   const content = [
     stored.turnId
-      ? `A response to turn ${stored.turnId} was refused by the harness and that turn is still open.`
-      : "A response was refused by the harness before it could be bound to a turn.",
+      ? `Your response to turn ${stored.turnId} was refused by the harness. This message is turn ${turnId}: answer it with turnId ${turnId}, not ${stored.turnId}, and fold any correction into that answer.`
+      : `A response was refused by the harness before it could be bound to a turn. This message is turn ${turnId}: answer it with turnId ${turnId}.`,
     ...envelope.errors.flatMap((error) => [
       `- ${error.code}: ${error.message}`,
       ...error.suggestions.map((s) => `    ${s}`),
     ]),
-    "Do not repeat the refused shape.",
+    "Do not repeat the refused shape. This refusal is reported once.",
   ].join("\n");
   return {
     id: `rejection-${index}`,

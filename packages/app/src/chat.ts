@@ -1,12 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
+  AlreadyAccepted,
   COMMAND_ALLOWLIST_FILE,
   commandAllowlistFor,
   importForeignSessions,
   normalizeRepositoryPath,
   selectionLabel,
+  sha256,
   templates,
   type CommandAllowlist,
   type Engine,
@@ -79,6 +82,8 @@ export class ChatService {
   private queue: Promise<unknown> = Promise.resolve();
   private busy = 0;
   private version = 0;
+  /** Distinguishes this process's states from a restarted host's, whose versions start over. */
+  private readonly instance = randomUUID();
   private readonly listeners = new Set<(state: ChatState) => void>();
   private readonly noticeListeners = new Set<(notice: Notice) => void>();
   /** Work a command started but did not wait for; see `searchInBackground`. */
@@ -358,11 +363,23 @@ export class ChatService {
     const engine = this.ready();
     switch (command.type) {
       case "send": {
-        // Re-sending an unchanged task must not rewrite it: saving a task clears any carried
-        // continuation, and an operator who only wanted the bytes again did not ask for that.
-        if (command.text && command.text !== engine.state.task) await engine.setTask(command.text);
-        if (!command.confirmed) return this.buildConfirmation(engine);
-        const built = await engine.buildRequest();
+        // Typed text is the task only while there is none; after that it is what the operator
+        // says with this one message, and the task — the goal it follows up on — stays intact.
+        // Nothing is saved until the operator confirms, so a cancelled send changes nothing.
+        const text = command.text.trim();
+        const draft = engine.state.task.trim()
+          ? text
+            ? { message: text }
+            : {}
+          : text
+            ? { task: text }
+            : {};
+        if (!command.confirmed) return this.buildConfirmation(engine, draft);
+        if (draft.task !== undefined) await engine.setTask(draft.task);
+        const built = await engine.buildRequest(
+          draft.message === undefined ? {} : { message: draft.message },
+          command.token,
+        );
         return ok({
           copy: built.json,
           notice: note(
@@ -378,6 +395,12 @@ export class ChatService {
       }
       case "accept":
         return this.accept(engine, command.raw);
+      case "setTask": {
+        const text = command.text.trim();
+        if (!text) throw new Error("A task cannot be empty");
+        if (text !== engine.state.task) await engine.setTask(text);
+        return ok({ notice: note("Task saved. The next message carries it as changed.") });
+      }
       case "setCriteria":
         await engine.setCriteria(command.lines);
         return ok();
@@ -539,9 +562,13 @@ export class ChatService {
         return ok();
       case "applyPatch": {
         const patch = engine.state.activePatch;
-        const review = engine.state.patchReview;
-        if (!patch || !review) throw new Error("There is no reviewed patch to apply");
+        if (!patch) throw new Error("There is no accepted patch to apply");
         if (!command.confirmed) {
+          // A review the worktree has moved past — a formatter, an edit, a command run — is
+          // re-established before asking, so the dialog describes what would really happen.
+          const rechecked = !(await engine.reviewIsCurrent());
+          if (rechecked) await engine.check();
+          const review = engine.state.patchReview!;
           const stats = diffStats(patch);
           return ok({
             confirm: {
@@ -551,13 +578,25 @@ export class ChatService {
                 ...(review.unselected?.length
                   ? ["", `Not selected as context: ${review.unselected.join(", ")}`]
                   : []),
+                ...(rechecked
+                  ? [
+                      "",
+                      "These files changed since the reply was accepted; the patch was re-checked and still applies.",
+                    ]
+                  : []),
                 "",
                 "Suggested commands remain inert; applying changes only these files.",
               ].join("\n"),
               action: "Apply patch",
+              token: sha256(patch),
             },
           });
         }
+        // The confirmation names one patch; a newer accepted reply is not what was reviewed.
+        if (command.token !== undefined && command.token !== sha256(patch))
+          throw new Error(
+            "A different reply was accepted after you opened this review. Nothing was applied; review the new patch.",
+          );
         await engine.apply();
         return ok({ notice: note("Patch applied.") });
       }
@@ -640,7 +679,8 @@ export class ChatService {
         });
       }
       case "dismissRejection":
-        await engine.clearRejection();
+        // Another view, or an accepted reply, may have cleared it first; the wish is met.
+        if (engine.state.lastRejection) await engine.clearRejection();
         return ok();
       case "newChat":
         if (!command.confirmed)
@@ -694,13 +734,23 @@ export class ChatService {
   }
 
   /** The disclosure gate: what a build would send, derived from the non-allocating preview. */
-  private async buildConfirmation(engine: Engine): Promise<CommandResult> {
-    const preview = await engine.previewRequest();
+  private async buildConfirmation(
+    engine: Engine,
+    draft: { task?: string; message?: string },
+  ): Promise<CommandResult> {
+    const preview = await engine.previewRequest(draft);
     const armed = engine.state.handoff?.armed === true;
+    const clip = (text: string): string => (text.length > 280 ? `${text.slice(0, 280)}…` : text);
     return ok({
       confirm: {
         title: `Send message ${preview.turnId} (≈${preview.estimatedTokens} tokens) to your web chat?`,
+        token: preview.requestDigest,
         detail: [
+          draft.task !== undefined
+            ? `Task (new): ${clip(preview.task)}`
+            : `Task: ${clip(preview.task)}`,
+          ...(draft.message !== undefined ? [`This message: ${clip(draft.message)}`] : []),
+          "",
           `${preview.bytes} bytes go to a shared clipboard every application here can read, and then into an untrusted web chat provider you do not control.`,
           ...(armed
             ? [
@@ -714,7 +764,7 @@ export class ChatService {
                 `Omitted whole for budget (${preview.omitted.length}): ${preview.omitted.map((x) => x.label).join(", ")}`,
               ]
             : []),
-          `Selected source: ${preview.allowedPaths.join(", ") || "none"}`,
+          `Editable paths: ${preview.allowedPaths.join(", ") || "none"}`,
           ...(preview.secretWarnings.length
             ? [`Secret scan (indicative only): ${preview.secretWarnings.join(", ")}`]
             : []),
@@ -750,6 +800,8 @@ export class ChatService {
         ),
       });
     } catch (cause) {
+      if (cause instanceof AlreadyAccepted)
+        return ok({ accepted: true, notice: note(cause.message, "warn") });
       // The stored rejection is published with the state; when the model can act on it, the
       // notice rides the clipboard at once.
       const stored = engine.state.lastRejection;
@@ -874,6 +926,9 @@ export class ChatService {
     return {
       stage: stored.envelope.stage,
       ...(stored.turnId ? { turnId: stored.turnId } : {}),
+      turnOpen:
+        stored.turnId !== undefined && state.openTurns.some((t) => t.turnId === stored.turnId),
+      carried: stored.carriedIn !== undefined,
       message: stored.envelope.errors[0]?.message ?? "The reply was refused.",
       errors: stored.envelope.errors.map((error) => ({
         code: error.code,
@@ -888,6 +943,7 @@ export class ChatService {
   async state(): Promise<ChatState> {
     const message: ChatState = {
       type: "state",
+      instance: this.instance,
       version: ++this.version,
       busy: this.busy > 0,
       connected: false,
@@ -957,21 +1013,11 @@ export class ChatService {
         ...(state.template !== "implement" ? [`style: ${state.template}`] : []),
       ];
       message.rejection = this.rejectionView(state);
-      const answered = state.activeRequest?.turnId;
-      const sentSince = answered !== undefined && state.nextTurn - 1 > Number(answered);
-      // Newest turn first: the freshest asks are the ones being asked right now.
+      // Newest turn first. The engine lapses every pending ask when a message goes out and
+      // supersedes older ones when a later reply lands, so what is pending is exactly what one
+      // gesture may answer — including the asks of a late reply to an older message.
       message.pendingAsks = [...state.askLedger]
-        // Only the latest reply's asks, and only until the next message goes out: an ask the
-        // operator sent past was answered by omission, and stays a record on its turn's card
-        // rather than following them into every later turn. A search whose hits already
-        // travelled has been answered too.
-        .filter(
-          (entry) =>
-            entry.status === "pending" &&
-            entry.turnId === answered &&
-            !sentSince &&
-            !(entry.kind === "search" && entry.carriedIn),
-        )
+        .filter((entry) => entry.status === "pending")
         .sort((a, b) => Number(b.turnId) - Number(a.turnId))
         .map((entry) => ({
           id: entry.id,

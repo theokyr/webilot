@@ -194,7 +194,7 @@ test("apply refuses when an affected file changed after the check", async () => 
       ),
     );
     await writeFile(join(root, "a.txt"), "changed underneath\n");
-    await assert.rejects(engine.apply(), /changed since patch check/);
+    await assert.rejects(engine.apply(), /changed after it was checked/);
     assert.equal(await readFile(join(root, "a.txt"), "utf8"), "changed underneath\n");
   } finally {
     await store.release();

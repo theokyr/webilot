@@ -23,7 +23,7 @@ function fingerprint(text: string): string {
     hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
   return hash.toString(16).padStart(8, "0");
 }
-export const HOST_PROTOCOL = `4:${fingerprint(JSON.stringify([COMMAND_TYPES, QUERY_TYPES]))}`;
+export const HOST_PROTOCOL = `5:${fingerprint(JSON.stringify([COMMAND_TYPES, QUERY_TYPES]))}`;
 
 export interface HostRecord {
   protocol: string;

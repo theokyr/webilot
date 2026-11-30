@@ -260,7 +260,14 @@ test("sending asks first, copies only on confirmation, and every client sees the
       assert.ok(asked.ok && asked.confirm, "a send asks before anything is built");
       assert.equal(asked.copy, undefined);
       assert.equal((await api.state(id)).openTurns.length, 0);
-      const sent = await api.command(id, { type: "send", text: "", confirmed: true });
+      // A cancelled send saved nothing; the confirmation resends the same text with its token.
+      assert.equal((await api.state(id)).task, "");
+      const sent = await api.command(id, {
+        type: "send",
+        text: "Change old to new",
+        confirmed: true,
+        token: asked.confirm.token,
+      });
       assert.ok(sent.ok && sent.copy);
       const request = JSON.parse(sent.copy) as { turnId: string; sessionId: string };
       // A second client of the same repository is on the same session, with the same open turn.
@@ -315,7 +322,7 @@ test("a repository's latest session is resumed rather than a new one created", a
         const state = await api.state(id);
         if (round === 0) {
           session = state.session?.id;
-          await api.command(id, { type: "send", text: "remember me" });
+          await api.command(id, { type: "setTask", text: "remember me" });
         } else {
           assert.equal(state.session?.id, session);
           assert.equal(state.task, "remember me");
@@ -455,7 +462,7 @@ test("the host fingerprint covers exactly the commands and queries the host acce
   assert.deepEqual(accepted(commandSchema), [...COMMAND_TYPES].sort());
   assert.deepEqual(accepted(querySchema), [...QUERY_TYPES].sort());
   const { HOST_PROTOCOL } = await import("../packages/host/src/discovery.js");
-  assert.match(HOST_PROTOCOL, /^4:[0-9a-f]{8}$/);
+  assert.match(HOST_PROTOCOL, /^5:[0-9a-f]{8}$/);
 });
 
 test("a refused command reads as one sentence, not a schema dump", async () => {

@@ -8,7 +8,7 @@ const needsContext = (requests: object[]): [ResponseAction[], Record<string, unk
   { status: "needs_context" },
 ];
 
-test("building a request consumes staged source context, whatever the reply status", async () => {
+test("building a request consumes staged source context but keeps what the chat holds editable", async () => {
   const { engine, store, root } = await fixture({ "a.txt": "old\n", "b.txt": "old\n" });
   await engine.setTask("t");
   await engine.addSelection({ path: "a.txt" });
@@ -24,7 +24,12 @@ test("building a request consumes staged source context, whatever the reply stat
   await engine.grantAsk("0001.0.0");
   assert.deepEqual(engine.state.selections, [{ path: "b.txt" }]);
   const second = await engine.buildRequest();
-  assert.deepEqual(second.request.constraints.allowedPaths, ["b.txt"]);
+  // Only b.txt's bytes travel; a.txt stays editable because this chat already holds it.
+  assert.deepEqual(
+    second.request.context.filter((item) => item.kind === "source").map((item) => item.label),
+    ["b.txt"],
+  );
+  assert.deepEqual(second.request.constraints.allowedPaths, ["b.txt", "a.txt"]);
   assert.deepEqual(engine.state.selections, []);
   void root;
 });
@@ -121,8 +126,8 @@ test("an operator-run search persists its hits and packs them into the next requ
   assert.ok(carried, "the hit list must be packed as a search evidence item");
   assert.equal(carried.kind, "evidence");
   assert.match(carried.content, /a\.txt:2 {2}needle here/);
-  // Evidence authorizes nothing; only granted selections do.
-  assert.deepEqual(second.request.constraints.allowedPaths, []);
+  // Evidence authorizes nothing: the only editable path is the one the chat was sent as source.
+  assert.deepEqual(second.request.constraints.allowedPaths, ["a.txt"]);
   assert.equal(engine.state.askLedger[0]!.carriedIn, second.turnId);
   // Carried once: the chat already holds the bytes, so the next build repeats nothing.
   await engine.setTask("t2");

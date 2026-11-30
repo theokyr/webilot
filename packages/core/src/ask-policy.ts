@@ -120,17 +120,39 @@ export function resolveCommandAsk(
   };
 }
 
-export function refusalItem(ledger: AskEntry[], index: number): ContextItem | undefined {
-  // Refusals only. A grant is authority and expires with the turn that supplied it; carrying
-  // one forward would let a stale ask keep authorizing disclosure.
-  const refused = ledger.filter((e) => e.status === "refused");
-  if (!refused.length) return undefined;
-  const turnId = refused.reduce((a, b) => (Number(b.turnId) > Number(a.turnId) ? b : a)).turnId;
+/** Ask outcomes the model has not been told yet: each refusal or lapse is reported exactly once. */
+export function unreportedOutcomes(ledger: AskEntry[]): AskEntry[] {
+  return ledger.filter(
+    (e) => (e.status === "refused" || e.status === "lapsed") && e.carriedIn === undefined,
+  );
+}
+
+function outcome(entry: AskEntry): string {
+  if (entry.status === "lapsed")
+    return "not answered: the operator sent the next message without granting it. Ask again only if you still need it.";
+  switch (entry.refusal) {
+    case "duplicate":
+      return "not attached again: it was already in that turn's own context. Read it from there.";
+    case "unsafe_path":
+      return "refused: not a single safe repository path (a glob, traversal, or an inverted range).";
+    case "not_allowlisted":
+      return "refused: the argument vector fails the harness's command policy.";
+    default:
+      return `refused by the operator (${entry.refusal ?? "declined"}). Do not repeat this ask.`;
+  }
+}
+
+/**
+ * The once-only report of asks that were refused or went unanswered. Grants are not listed: a
+ * grant shows up as the source item it attached. Nothing here is carried twice, so a long session
+ * never accumulates stale "do not ask" instructions about files whose content has since changed.
+ */
+export function outcomesItem(entries: AskEntry[], index: number): ContextItem | undefined {
+  if (!entries.length) return undefined;
+  const turnId = entries.reduce((a, b) => (Number(b.turnId) > Number(a.turnId) ? b : a)).turnId;
   const content = [
-    "Requests already refused in this session. Do not ask for them again; ask for something else or reason from the evidence you have.",
-    ...refused.map(
-      (e) => `- ${e.turnId} ${e.kind}: ${e.display} — refused (${e.refusal ?? "declined"})`,
-    ),
+    "What became of asks from your earlier replies that were not granted. Each is reported once.",
+    ...entries.map((e) => `- ${e.turnId} ${e.kind}: ${e.display} — ${outcome(e)}`),
   ].join("\n");
   return {
     id: `asks-${index}`,

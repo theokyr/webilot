@@ -126,6 +126,8 @@ export interface StoredRejection {
   turnId?: string;
   at: string;
   envelope: RejectionEnvelope;
+  /** The built request that carried it to the model. It is carried once, then only shown locally. */
+  carriedIn?: string;
 }
 
 export type RejectionEnvelope = z.infer<typeof rejectionSchema>;

@@ -74,12 +74,17 @@ export interface AskEntry {
   /** Locally derived; never the model's own string. */
   display: string;
   reason: string;
-  status: "pending" | "granted" | "refused" | "answered";
+  /**
+   * `lapsed`: the operator sent the next message without answering it. `superseded`: a reply to
+   * a later turn was accepted while it was still pending, so the model has moved on. Neither can
+   * be granted; both are reported to the model once, like a refusal.
+   */
+  status: "pending" | "granted" | "refused" | "answered" | "lapsed" | "superseded";
   refusal?: Refusal;
   /**
    * The turn whose built request carried this entry's evidence — captured command output, or
-   * the hit list of an operator-run search. The chat that received that turn already holds the
-   * bytes, so later requests do not repeat them. Absent in projections written before it
+   * the hit list of an operator-run search, or the one-time report of a refusal or lapse. The
+   * chat that received that turn already holds the bytes, so later requests do not repeat them. Absent in projections written before it
    * existed, which re-carries the evidence once more, then retires.
    */
   carriedIn?: string;
@@ -96,6 +101,13 @@ export interface AskEntry {
    * attached exactly as asked, and in projections written before it existed.
    */
   supplied?: string;
+  /** Why `supplied` differs from what was asked: the file ends earlier, or the operator chose. */
+  suppliedBy?: "eof" | "operator";
+}
+/** A path the current chat was sent as source, and the turn that sent it. */
+export interface ChatPath {
+  path: string;
+  turnId: string;
 }
 export interface Compaction {
   throughTurnId: string;
@@ -128,6 +140,11 @@ export interface SessionState {
   createdAt: string;
   updatedAt: string;
   task: string;
+  /**
+   * The turn the task was last set for, so a later request can tell the model the task is
+   * carried rather than re-sent. Absent in projections written before it existed.
+   */
+  taskSetAt?: string;
   acceptanceCriteria: string[];
   /** Optional request-level instruction. Empty disables it. */
   systemPrompt: string;
@@ -141,6 +158,13 @@ export interface SessionState {
    */
   references?: SourceSelection[];
   selectedSkills: string[];
+  /**
+   * Every repository path this chat has been sent as source since its epoch began. Building a
+   * request spends the staged selections, but the chat still holds those bytes, so these paths
+   * stay in `allowedPaths` until a handoff starts a new chat. Absent in projections written
+   * before it existed, which means none.
+   */
+  chatPaths?: ChatPath[];
   nextTurn: number;
   /** The request that authorized the accepted response, not the outstanding one; see openTurns. */
   activeRequest?: RequestEnvelope;
