@@ -10,7 +10,7 @@ Webilot is a local-first TypeScript application: one engine, one client-facing a
 - Keep transport repair conservative, lexical, enumerated, and auditable.
 - Never complete truncated JSON or invent content. Identity fields a response omits are taken from the turn it bound to; a model-written diff is relocated by its own text, never rewritten.
 - Budget context as whole items. Do not truncate skills, source excerpts, envelopes, or a handoff.
-- Selection records what the model was shown. A change to an unselected path is allowed but must be flagged as unselected in review; Git metadata, ignored, generated, symlinked, non-text, and out-of-root paths are refused. Instruction and evidence items never count as selection. A file the operator attaches from outside the repository is not refused: it packs as a read-only `reference:` evidence item and authorizes nothing.
+- Selection records what the model was shown. `allowedPaths` is every path the current chat has been sent as source — this request's selections plus the chat's earlier ones, whose bytes are not resent — and a handoff starts a chat with none. A change to an unselected path is allowed but must be flagged as unselected in review; Git metadata, ignored, generated, symlinked, non-text, and out-of-root paths are refused. Instruction and evidence items never count as selection. A file the operator attaches from outside the repository is not refused: it packs as a read-only `reference:` evidence item and authorizes nothing.
 - Never apply a model-written coordinate. Apply every change action (`edit`, `write`, `delete`, `patch`) in order to an in-memory copy, render the one diff yourself, and validate it against path and file-count policy and with `git apply --check` before activation. Record every non-exact match; report introduced whitespace rather than refusing it.
 - Keep suggested commands inert. Never execute them automatically.
 - Require an explicit operator action to apply a patch.
@@ -18,7 +18,9 @@ Webilot is a local-first TypeScript application: one engine, one client-facing a
 - Allocate a turn only when a request is built. Re-copying an open request must allocate nothing.
 - Preserve retryability of every open turn after a rejected response and never advance the turn merely because a candidate was received.
 - Refuse at the boundary that refused, with an enumerated code, the locally derived facts, and a suggestion only where one is derivable from what the harness already holds. Never rebuild a stage or a cause by matching prose, and never let a suggestion authorize anything.
-- Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression.
+- Resolve model-initiated asks locally; never guess a path, never expand a glob into a selection, and never search by regular expression. A build lapses every still-pending ask and a later turn's reply supersedes older ones; neither may be granted. Report refusals and lapses to the model once, never as a standing prohibition, and never advise an ask the bound turn would refuse as a duplicate.
+- Keep the task as the standing goal. Operator text typed after a task exists is that turn's `operator:` instruction and must not overwrite the task.
+- Change nothing on an unconfirmed gesture, and refuse a confirmed send or apply whose request digest or patch differs from what the confirmation showed.
 - Do not restore, reset, or stash an operator's dirty worktree.
 - Only the host process (or a programmatic CLI run) opens engines and holds session locks; clients attach to the host and never lock.
 - Keep session storage out of the repository. Sessions live under `${WEBILOT_HOME:-~/.webilot}/projects/<slug>/sessions/`, the slug is a readable name rather than an identity, and a session belongs to a repository only when its own persisted `repositoryRoot` says so.

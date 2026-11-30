@@ -6,10 +6,10 @@ The web chat is treated as an unreliable inference transport. Webilot remains th
 
 ## How A Turn Works
 
-1. Attach files, line ranges, and skills, and write what you want done.
+1. Attach files, line ranges, and skills, and write what you want done. That first text is the task; anything you type later is a follow-up sent alongside it, and the task changes only when you edit it.
 2. Send: the request is built and copied to your clipboard. Paste it into your web chat.
 3. Copy the model's reply — one JSON object, raw or in a `json` code block — and paste it back.
-4. Webilot checks the reply against the message it answers and shows the change it would make.
+4. Webilot checks the reply against the message it answers and shows the change it would make. If the model asks for files or searches, answer them from the ask bar; whatever you leave unanswered lapses when you send the next message.
 5. Apply it explicitly, after reviewing the diff.
 
 Models are good at saying _what_ text should change and bad at saying _where_: a hand-written unified diff with exact hunk counts and byte-exact context, escaped inside a JSON string, fails far more often than the change itself is wrong. So the model never writes a diff. It sends `edit` actions — text to find in the current file and what to put there — or `write` and `delete`. Webilot locates each edit (exactly, then tolerating trailing whitespace, indentation drift, or a copied `12 | ` excerpt prefix, and refusing anything ambiguous), renders the unified diff itself, and validates that diff with `git apply --check`. A `patch` action with a model-written diff is still accepted, and is relocated the same way by its own text, so wrong hunk counts and stale line numbers no longer refuse a correct change. See [the wire protocol](docs/PROTOCOL.md#change-actions).
