@@ -1,6 +1,6 @@
 ---
 name: webilot-usage
-description: How to read a webilot/1 request and answer it with a valid webilot/1 response — edit actions, context asks, statuses, and rejections. Use whenever a message is a JSON object with "protocol": "webilot/1".
+description: How to read a Webilot request and answer it with a valid Webilot response, covering edit actions, context asks, statuses, and rejections. Use whenever a message is a JSON object whose protocol field is webilot 1.
 ---
 
 # Answering Webilot
