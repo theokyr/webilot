@@ -323,8 +323,8 @@ export class WebilotController implements vscode.Disposable {
   }
 
   /**
-   * Resolves a file through the host. A file from another repository never attaches silently
-   * elsewhere: the operator is offered a switch, without a modal, and nothing happens otherwise.
+   * Resolves a file through the host and offers to follow its repository, without a modal.
+   * Used where the gesture is repository-bound (a skill) or no chat is followed yet.
    */
   private async sameRepository(file: string): Promise<boolean> {
     const repo = await this.current();
@@ -347,6 +347,16 @@ export class WebilotController implements vscode.Disposable {
     return true;
   }
 
+  /**
+   * Whether an attach gesture has a chat to land in. A file from another repository or a plain
+   * folder attaches to the current chat as read-only reference — the host decides that — so only
+   * a chat that follows no repository yet falls back to offering the file's own.
+   */
+  private async attachable(file: string): Promise<boolean> {
+    if (await this.current()) return true;
+    return this.sameRepository(file);
+  }
+
   /** Right-click in the editor: the exact lines under the cursor or selection. */
   async addEditorSelection(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
@@ -355,7 +365,7 @@ export class WebilotController implements vscode.Disposable {
       return;
     }
     const file = editor.document.uri.fsPath;
-    if (!(await this.sameRepository(file))) return;
+    if (!(await this.attachable(file))) return;
     const { start, end } = selectionRange(editor.selection);
     await this.run({ type: "attach", paths: [file], range: { start, end } });
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
@@ -372,7 +382,7 @@ export class WebilotController implements vscode.Disposable {
       await vscode.window.showWarningMessage("Nothing local is selected to add to Webilot.");
       return;
     }
-    if (!(await this.sameRepository(targets[0]!.fsPath))) return;
+    if (!(await this.attachable(targets[0]!.fsPath))) return;
     await this.run({ type: "attach", paths: targets.map((target) => target.fsPath) });
     await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
   }
