@@ -426,3 +426,44 @@ test("a host of another protocol is stopped, named, and replaced", async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("files from another repository or a plain folder attach as read-only reference", async () => {
+  const root = await repository();
+  const other = await repository({ "lib/b.txt": "elsewhere\n", "lib/c.txt": "more\n" });
+  const plain = await mkdtemp(join(tmpdir(), "webilot-plain-"));
+  await writeFile(join(plain, "notes.md"), "plain notes\n");
+  await mkdir(join(plain, "node_modules"));
+  await writeFile(join(plain, "node_modules", "skip.js"), "skipped\n");
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const attached = await api.command(id, {
+        type: "attach",
+        paths: [join(root, "a.txt"), join(other, "lib"), plain],
+      });
+      assert.ok(attached.ok, JSON.stringify(attached));
+      const state = await api.state(id);
+      assert.equal(state.chips.filter((chip) => chip.label.startsWith("↗ ")).length, 3);
+      const sent = await api.command(id, { type: "send", text: "Read these", confirmed: true });
+      assert.ok(sent.ok && sent.copy, JSON.stringify(sent));
+      const request = JSON.parse(sent.copy) as {
+        context: { kind: string; label: string; content: string }[];
+        constraints: { allowedPaths: string[] };
+      };
+      const references = request.context.filter((item) => item.label.startsWith("reference:"));
+      assert.equal(references.length, 3);
+      assert.ok(references.every((item) => item.kind === "evidence"));
+      assert.ok(references.some((item) => item.content.includes("elsewhere")));
+      assert.ok(!references.some((item) => item.content.includes("skipped")));
+      // Reference never authorizes: only the in-repository file is selected source.
+      assert.deepEqual(request.constraints.allowedPaths, ["a.txt"]);
+      // Like source, references are spent by the build.
+      assert.equal((await api.state(id)).chips.filter((c) => c.kind === "source").length, 0);
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(other, { recursive: true, force: true });
+    await rm(plain, { recursive: true, force: true });
+  }
+});

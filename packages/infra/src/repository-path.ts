@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, sep } from "node:path";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isIndexablePath, listFiles } from "./git-repository.js";
 
 /**
  * The one way any adapter turns a filesystem path into a repository and a repository-relative
@@ -48,4 +49,45 @@ export async function resolveRepositoryPath(path: string): Promise<ResolvedPath 
     relative: rel.split(sep).join("/"),
     ...(superproject ? { superproject: await realpath(superproject) } : {}),
   };
+}
+
+/** More files than this under one external folder is refused rather than walked. */
+export const MAX_REFERENCE_FILES = 2000;
+
+/**
+ * Absolute real paths of the files under a folder outside the anchored repository. Inside a Git
+ * working tree it is Git's own listing (tracked plus untracked, ignore rules honoured); in a plain
+ * folder it is a walk that skips hidden entries, symbolic links, and generated directories.
+ */
+export async function listReferenceFiles(dir: string): Promise<string[]> {
+  const real = await realpath(dir);
+  const resolved = await resolveRepositoryPath(real);
+  if (resolved) {
+    const prefix = resolved.relative ? `${resolved.relative}/` : "";
+    const files = (await listFiles(resolved.root))
+      .filter((path) => path.startsWith(prefix))
+      .map((path) => join(resolved.root, ...path.split("/")));
+    if (files.length > MAX_REFERENCE_FILES)
+      throw new Error(`${dir} holds ${files.length} files; attach a narrower folder`);
+    return files;
+  }
+  const out: string[] = [];
+  const walk = async (at: string): Promise<void> => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) {
+        if (!isIndexablePath(`${entry.name}/x`)) continue;
+        await walk(path);
+      } else if (entry.isFile()) {
+        out.push(path);
+        if (out.length > MAX_REFERENCE_FILES)
+          throw new Error(
+            `${dir} holds more than ${MAX_REFERENCE_FILES} files; attach a narrower folder`,
+          );
+      }
+    }
+  };
+  await walk(real);
+  return out.sort();
 }

@@ -3,6 +3,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   estimateTokens,
   normalizeRepositoryPath,
+  referenceContent,
   selectionLabel,
   sourceContent,
   type ContextPort,
@@ -87,6 +88,29 @@ async function readBounded(
   }
 }
 
+/**
+ * A file outside the repository the operator attached as reference. Packed whole (or as its exact
+ * range), labelled by its absolute path, and kind "evidence": it can never authorize a patch.
+ */
+async function referenceItem(selection: SourceSelection, index: number): Promise<ContextItem> {
+  const actual = await realpath(selection.path);
+  if (!(await stat(actual)).isFile()) throw new Error(`Not a regular file: ${selection.path}`);
+  const bytes = await readFile(actual);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes))
+    throw new Error(`Reference is not valid UTF-8: ${selection.path}`);
+  const label = selectionLabel(selection);
+  const content = `Read-only reference from outside this repository: ${label}\nIt is context only; it cannot be edited through this chat.\n${referenceContent(selection, text)}`;
+  return {
+    id: `reference-${index}`,
+    kind: "evidence",
+    label: `reference:${label}`,
+    content,
+    priority: 90,
+    estimatedTokens: estimateTokens(content),
+  };
+}
+
 function roots(root: string, extraRoots: string[]): string[] {
   return [resolve(root, ".github", "skills"), ...extraRoots.map((path) => resolve(path))];
 }
@@ -151,6 +175,7 @@ async function skillItem(
 export const fileContext: ContextPort = {
   sourceItem,
   previewItem,
+  referenceItem,
   discoverSkills,
   skillItem,
 };

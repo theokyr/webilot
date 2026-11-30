@@ -1,6 +1,6 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   COMMAND_ALLOWLIST_FILE,
   commandAllowlistFor,
@@ -18,6 +18,7 @@ import {
   FileIndex,
   SessionStore,
   createWebilot,
+  listReferenceFiles,
   resolveRepositoryPath,
 } from "@webilot/infra";
 import type {
@@ -283,28 +284,49 @@ export class ChatService {
     }
   }
 
-  /** Repository-relative paths for what a client named; absolute paths must resolve here. */
-  private async relativePaths(paths: string[]): Promise<string[]> {
-    const out: string[] = [];
+  /**
+   * Splits what a client named into repository-relative paths and files from elsewhere. An
+   * absolute path in another folder or another repository is not refused: it becomes a list of
+   * absolute files (a folder expanded) to attach as read-only reference.
+   */
+  private async namedPaths(paths: string[]): Promise<{ inside: string[]; outside: string[] }> {
+    const inside: string[] = [];
+    const outside: string[] = [];
     for (const raw of paths) {
       if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(raw)) {
-        out.push(normalizeRepositoryPath(raw));
+        inside.push(normalizeRepositoryPath(raw));
         continue;
       }
       const resolved = await resolveRepositoryPath(raw);
-      if (!resolved) throw new Error(`${raw} is not inside a Git repository`);
-      if (resolved.root !== this.root)
-        throw new Error(
-          `${raw} belongs to ${basename(resolved.root)}, but this chat is anchored to ${basename(this.root)}`,
-        );
-      if (resolved.relative === "") {
-        out.push("");
+      const isDirectory = (await stat(raw)).isDirectory();
+      if (resolved?.root !== this.root) {
+        outside.push(...(isDirectory ? await listReferenceFiles(raw) : [await realpath(raw)]));
         continue;
       }
-      const isDirectory = (await stat(raw)).isDirectory();
-      out.push(isDirectory ? `${resolved.relative}/` : resolved.relative);
+      if (resolved.relative === "") {
+        inside.push("");
+        continue;
+      }
+      inside.push(isDirectory ? `${resolved.relative}/` : resolved.relative);
     }
-    return out;
+    return { inside, outside: [...new Set(outside)] };
+  }
+
+  /** Adds one reference, treating "already selected" as done. Returns how many were added. */
+  private async reference(engine: Engine, selection: SourceSelection): Promise<number> {
+    try {
+      await engine.addReference(selection);
+      return 1;
+    } catch (cause) {
+      if (String(cause).includes("already selected")) return 0;
+      throw cause;
+    }
+  }
+
+  /** How a reference chip names its file: from the parent of this repository when it can. */
+  private referenceDisplay(path: string): string {
+    const rel = relative(dirname(this.root), path);
+    return rel.startsWith("..") || isAbsolute(rel) ? path : rel.split(sep).join("/");
   }
 
   private async execute(command: ClientCommand): Promise<CommandResult> {
@@ -362,29 +384,36 @@ export class ChatService {
         return ok();
       }
       case "attach": {
-        const named = await this.relativePaths(command.paths);
-        const listed = named.some((path) => path === "" || path.endsWith("/"))
+        const named = await this.namedPaths(command.paths);
+        const listed = named.inside.some((path) => path === "" || path.endsWith("/"))
           ? await this.index.list()
           : [];
-        const files = named.flatMap((path) =>
+        const files = named.inside.flatMap((path) =>
           path === ""
             ? listed
             : path.endsWith("/")
               ? listed.filter((f) => f.startsWith(path))
               : [path],
         );
-        if (!files.length) throw new Error("The selection contains no repository files");
+        const outside = named.outside;
+        const total = files.length + outside.length;
+        if (!total) throw new Error("The selection contains no files");
         if (!command.confirmed) {
           const skills = files.filter((path) => SKILL_FILE.test(path));
-          if (files.length > MANY_FILES || skills.length)
+          if (total > MANY_FILES || skills.length)
             return ok({
               confirm: {
                 title:
-                  files.length > MANY_FILES
-                    ? `Attach ${files.length} files to Webilot context?`
+                  total > MANY_FILES
+                    ? `Attach ${total} files to Webilot context?`
                     : `Attach ${skills.join(", ")} as source?`,
                 detail: [
                   "Every attached file is packed whole into the next message.",
+                  ...(outside.length
+                    ? [
+                        `${outside.length} of them are outside ${basename(this.root)} and go as read-only reference: the model sees them but cannot edit them.`,
+                      ]
+                    : []),
                   ...(skills.length
                     ? [
                         "A SKILL.md is usually attached as a skill (instructions) from the skills picker. Attached as source, the model sees it as a file it may edit.",
@@ -396,20 +425,24 @@ export class ChatService {
             });
         }
         let added = 0;
-        if (command.range && files.length === 1)
-          added += await this.select(engine, {
-            path: files[0]!,
-            start: command.range.start,
-            end: command.range.end,
-          });
-        else for (const path of files) added += await this.select(engine, { path });
-        const label =
-          command.range && files.length === 1
-            ? `${files[0]}:${command.range.start}${command.range.end === command.range.start ? "" : `-${command.range.end ?? ""}`}`
-            : `${added} file(s)`;
+        const single = total === 1 ? (files[0] ?? outside[0]!) : undefined;
+        const range = command.range && single ? command.range : undefined;
+        for (const path of files)
+          added += await this.select(engine, range ? { path, ...range } : { path });
+        for (const path of outside)
+          added += await this.reference(engine, range ? { path, ...range } : { path });
+        const shown = single && outside.length ? this.referenceDisplay(single) : single;
+        const label = range
+          ? `${shown}:${range.start}${range.end === range.start ? "" : `-${range.end ?? ""}`}`
+          : `${added} file(s)`;
+        const suffix = outside.length
+          ? ` — ${outside.length === 1 && single ? "it is" : `${outside.length} from outside ${basename(this.root)} are`} read-only reference`
+          : "";
         return ok({
           notice: note(
-            added ? `Attached ${label}` : "Everything in that selection was already attached",
+            added
+              ? `Attached ${label}${suffix}`
+              : "Everything in that selection was already attached",
           ),
         });
       }
@@ -789,6 +822,11 @@ export class ChatService {
         ...state.selections.map((selection) => ({
           label: selectionLabel(selection),
           value: selectionLabel(selection),
+          kind: "source" as const,
+        })),
+        ...(state.references ?? []).map((reference) => ({
+          label: `↗ ${this.referenceDisplay(selectionLabel(reference))}`,
+          value: selectionLabel(reference),
           kind: "source" as const,
         })),
         ...state.selectedSkills.map((name) => ({

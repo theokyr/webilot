@@ -126,6 +126,13 @@ export interface SessionState {
   systemPrompt: string;
   template: TemplateId;
   selections: SourceSelection[];
+  /**
+   * Read-only reference files from outside this repository — another folder or another
+   * repository — keyed by their absolute real path. They pack as evidence, never as source, so
+   * they authorize no path; they are spent by a build exactly like `selections`. Absent in
+   * projections written before it existed, which means none.
+   */
+  references?: SourceSelection[];
   selectedSkills: string[];
   nextTurn: number;
   /** The request that authorized the accepted response, not the outstanding one; see openTurns. */

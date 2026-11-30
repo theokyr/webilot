@@ -1,6 +1,7 @@
 import {
   estimateTokens,
   normalizeRepositoryPath,
+  normalizeReference,
   normalizeSelection,
   selectionLabel,
 } from "./context.js";
@@ -292,7 +293,29 @@ export class Engine {
     this.state.selections.push(normalized);
     await this.change({ type: "context_added", label });
   }
+  /** A read-only file outside the repository; it packs as evidence and authorizes nothing. */
+  async addReference(selection: SourceSelection): Promise<void> {
+    const normalized = normalizeReference(selection);
+    await this.context.referenceItem(normalized, 1);
+    const label = selectionLabel(normalized);
+    const references = (this.state.references ??= []);
+    if (references.some((s) => selectionLabel(s) === label))
+      throw new Error(`Context already selected: ${label}`);
+    references.push(normalized);
+    await this.change({ type: "context_added", label: `reference:${label}` });
+  }
   async removeSelection(value: string): Promise<void> {
+    const reference = (this.state.references ?? []).findIndex(
+      (s) => s.path === value || selectionLabel(s) === value,
+    );
+    if (reference >= 0) {
+      const [removed] = this.state.references!.splice(reference, 1);
+      await this.change({
+        type: "context_removed",
+        label: `reference:${selectionLabel(removed!)}`,
+      });
+      return;
+    }
     const index = /^\d+$/.test(value)
       ? Number(value) - 1
       : this.state.selections.findIndex((s) => s.path === value || selectionLabel(s) === value);
@@ -303,6 +326,7 @@ export class Engine {
   }
   async clearSelections(): Promise<void> {
     this.state.selections = [];
+    this.state.references = [];
     await this.change({ type: "context_cleared" });
   }
   async addSkill(name: string): Promise<string> {
@@ -552,6 +576,14 @@ export class Engine {
         authorizedPaths.set(item.id, normalizeRepositoryPath(selection.path));
         items.push(item);
       }
+    // References from outside the repository are evidence: never in allowedPaths, but the
+    // operator attached them on purpose, so like source they must fit whole or the build fails.
+    if (!compact)
+      for (const reference of this.state.references ?? []) {
+        const item = await this.context.referenceItem(reference, i++);
+        required.add(item.id);
+        items.push(item);
+      }
     const overhead =
       estimateTokens(
         this.state.task +
@@ -692,9 +724,14 @@ export class Engine {
     // the reply comes back with. Skills, template, and system prompt are per-chat and stay.
     // Not `change()`: consumption must not invalidate the projection this build just wrote.
     // A compaction turn packs turn history instead of source, so it consumes nothing.
-    if (this.state.template !== "compact" && this.state.selections.length) {
-      const consumed = this.state.selections.map(selectionLabel);
+    const references = this.state.references ?? [];
+    if (this.state.template !== "compact" && (this.state.selections.length || references.length)) {
+      const consumed = [
+        ...this.state.selections.map(selectionLabel),
+        ...references.map((r) => `reference:${selectionLabel(r)}`),
+      ];
       this.state.selections = [];
+      this.state.references = [];
       await this.store.commit(this.state, { type: "context_consumed", turnId, labels: consumed });
     }
     if (packed.handoff) {

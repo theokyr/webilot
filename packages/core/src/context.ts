@@ -55,7 +55,21 @@ export function normalizeSearchScope(input: string): string {
  * Adapters may accept richer input forms, but the engine stores only this canonical shape.
  */
 export function normalizeSelection(selection: SourceSelection): SourceSelection {
-  const path = normalizeRepositoryPath(selection.path);
+  return normalizeRange(normalizeRepositoryPath(selection.path), selection);
+}
+
+/**
+ * A reference coordinate outside the repository: an absolute path the operator named, with the
+ * same range grammar as a selection. It is never a repository path and never authorizes one.
+ */
+export function normalizeReference(selection: SourceSelection): SourceSelection {
+  const path = selection.path;
+  if (!path || path.includes("\0") || !(isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path)))
+    throw new Error(`A reference must be an absolute path: ${path}`);
+  return normalizeRange(path, selection);
+}
+
+function normalizeRange(path: string, selection: SourceSelection): SourceSelection {
   if (selection.start === undefined) {
     if (selection.end !== undefined) throw new Error("A range end requires a range start");
     return { path };
@@ -90,7 +104,15 @@ export function selectionLabel(s: SourceSelection): string {
       : `${s.path}:${s.start}-${s.end}`;
 }
 export function sourceContent(selection: SourceSelection, text: string): string {
-  selection = normalizeSelection(selection);
+  return sliceSource(normalizeSelection(selection), text);
+}
+
+/** The same exact slice as `sourceContent`, for a reference outside the repository. */
+export function referenceContent(selection: SourceSelection, text: string): string {
+  return sliceSource(normalizeReference(selection), text);
+}
+
+function sliceSource(selection: SourceSelection, text: string): string {
   const finalNewline = text.endsWith("\n");
   const lines = text.split("\n");
   if (finalNewline) lines.pop();

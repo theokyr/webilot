@@ -306,6 +306,10 @@ Selection MUST accept repository-relative paths only after normalization. It MUS
 
 Symlink or canonical-path handling MUST ensure that an apparently in-repository path cannot disclose content outside the repository. Display and protocol labels MUST remain repository-relative.
 
+### 8.1.1 External References
+
+An operator-attached absolute path outside the anchored repository — a plain folder or another Git repository — MUST NOT be refused and MUST NOT become a selection. It is held as a reference keyed by its canonical absolute path, packed whole (or as its exact range, with the same line and final-newline rules as source) as an `evidence` item labelled `reference:<path>`, and MUST NOT appear in `allowedPaths`, so a change to it is refused like any other out-of-root path. A reference that does not fit the budget fails the build rather than being dropped. A folder expands to Git's own listing inside a working tree, or otherwise to a walk that skips hidden entries, symbolic links, and generated directories, and is refused above 2,000 files. References are spent by a build exactly like selections. Projections written before references existed load with none.
+
 ### 8.2 Line Rules
 
 Line numbers are one-based and ranges are inclusive. Start MUST be positive; a closed end MUST not precede start. A selection beginning beyond EOF MUST fail. Closed ranges MAY be clipped only if the reference behavior explicitly reports that behavior; implementations SHOULD instead reject misleading ranges. Open-ended ranges end at current EOF whenever a request is built.

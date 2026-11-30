@@ -10,7 +10,7 @@ Webilot is a local-first TypeScript application: one engine, one client-facing a
 - Keep transport repair conservative, lexical, enumerated, and auditable.
 - Never complete truncated JSON or invent content. Identity fields a response omits are taken from the turn it bound to; a model-written diff is relocated by its own text, never rewritten.
 - Budget context as whole items. Do not truncate skills, source excerpts, envelopes, or a handoff.
-- Selection records what the model was shown. A change to an unselected path is allowed but must be flagged as unselected in review; Git metadata, ignored, generated, symlinked, non-text, and out-of-root paths are refused. Instruction and evidence items never count as selection.
+- Selection records what the model was shown. A change to an unselected path is allowed but must be flagged as unselected in review; Git metadata, ignored, generated, symlinked, non-text, and out-of-root paths are refused. Instruction and evidence items never count as selection. A file the operator attaches from outside the repository is not refused: it packs as a read-only `reference:` evidence item and authorizes nothing.
 - Never apply a model-written coordinate. Apply every change action (`edit`, `write`, `delete`, `patch`) in order to an in-memory copy, render the one diff yourself, and validate it against path and file-count policy and with `git apply --check` before activation. Record every non-exact match; report introduced whitespace rather than refusing it.
 - Keep suggested commands inert. Never execute them automatically.
 - Require an explicit operator action to apply a patch.

@@ -11,6 +11,11 @@ export interface ContextPort {
   sourceItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
   /** Bounded source read for an interactive preview; it grants no selection or authority. */
   previewItem(root: string, selection: SourceSelection, index: number): Promise<ContextItem>;
+  /**
+   * A read-only file outside the repository, named by an absolute path. It packs as evidence,
+   * never as source, so it can authorize no path.
+   */
+  referenceItem(selection: SourceSelection, index: number): Promise<ContextItem>;
   discoverSkills(root: string, extraRoots: string[]): Promise<string[]>;
   skillItem(root: string, name: string, index: number, extraRoots: string[]): Promise<ContextItem>;
 }
