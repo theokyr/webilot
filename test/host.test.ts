@@ -80,6 +80,102 @@ function client(host: Host): Client {
   };
 }
 
+interface Events {
+  states: ChatState[];
+  notices: { text: string; tone: string }[];
+  /** Resolves with the first frame, already seen or still to come, that satisfies `match`. */
+  state(match: (state: ChatState) => boolean): Promise<ChatState>;
+  notice(match: RegExp): Promise<{ text: string; tone: string }>;
+  close(): void;
+}
+
+/** A real SSE subscriber on one repository's stream, as the browser's EventSource would be. */
+async function subscribe(host: Host, repo: string): Promise<Events> {
+  const abort = new AbortController();
+  const response = await fetch(
+    `http://127.0.0.1:${host.port}/api/r/${repo}/events?t=${encodeURIComponent(TOKEN)}`,
+    { signal: abort.signal },
+  );
+  assert.equal(response.status, 200);
+  const states: ChatState[] = [];
+  const notices: { text: string; tone: string }[] = [];
+  const waiters = new Set<() => void>();
+  let transcript: ChatState["transcript"] = [];
+  void (async () => {
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for await (const chunk of response.body!) {
+        buffer += decoder.decode(chunk as Uint8Array, { stream: true });
+        let end;
+        while ((end = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const name = /^event: (.+)$/m.exec(block)?.[1];
+          const data = /^data: (.+)$/m.exec(block)?.[1];
+          if (!name || !data) continue;
+          if (name === "state") {
+            const next = JSON.parse(data) as ChatState;
+            if (next.transcript) transcript = next.transcript;
+            else next.transcript = transcript;
+            states.push(next);
+          } else if (name === "notice") notices.push(JSON.parse(data));
+          for (const wake of waiters) wake();
+        }
+      }
+    } catch {
+      /* aborted */
+    }
+  })();
+  const until = <T>(find: () => T | undefined, what: string): Promise<T> =>
+    new Promise((settle, fail) => {
+      const timer = setTimeout(() => {
+        waiters.delete(check);
+        fail(new Error(`timed out waiting for ${what}`));
+      }, 5000);
+      const check = (): void => {
+        const found = find();
+        if (found === undefined) return;
+        clearTimeout(timer);
+        waiters.delete(check);
+        settle(found);
+      };
+      waiters.add(check);
+      check();
+    });
+  return {
+    states,
+    notices,
+    state: (match) => until(() => states.find(match), "a matching state"),
+    notice: (match) => until(() => notices.find((n) => match.test(n.text)), String(match)),
+    close: () => abort.abort(),
+  };
+}
+
+/**
+ * Holds every search on this repository's engine until `release` is called, so a test can watch
+ * what the operator sees while searches are still running. The engine is private to the chat; a
+ * test reaching for it is the only way to hold a real `git grep` open deterministically.
+ */
+async function holdSearches(
+  host: Host,
+  repo: string,
+): Promise<{ release(): void; started: number }> {
+  const chat = await host.workspace.get(repo);
+  const engine = (chat as unknown as { engine: { searchAsk(id: string): Promise<unknown[]> } })
+    .engine;
+  const original = engine.searchAsk.bind(engine);
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  const handle = { release, started: 0 };
+  engine.searchAsk = async (id) => {
+    handle.started++;
+    await gate;
+    return original(id);
+  };
+  return handle;
+}
+
 async function withHost(run: (host: Host, home: string) => Promise<void>): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), "webilot-host-home-"));
   const host = await createHost({ token: TOKEN, home });
@@ -295,6 +391,7 @@ test("searches run when a reply arrives, one gesture answers every ask, and sear
     await withHost(async (host) => {
       const api = client(host);
       const { id } = await api.open(root);
+      const events = await subscribe(host, id);
       const sent = await api.command(id, { type: "send", text: "find it", confirmed: true });
       assert.ok(sent.ok && sent.copy);
       const { turnId } = JSON.parse(sent.copy) as { turnId: string };
@@ -320,7 +417,9 @@ test("searches run when a reply arrives, one gesture answers every ask, and sear
         }),
       });
       assert.ok(accepted.ok, JSON.stringify(accepted));
-      assert.match(accepted.notice?.text ?? "", /Ran 2 searches locally \(2 hits\)/);
+      assert.match(accepted.notice?.text ?? "", /Running 2 searches locally/);
+      // The searches finish after the reply is accepted, and report on the stream.
+      await events.notice(/Ran 2 searches locally \(2 hits\)/);
       let state = await api.state(id);
       assert.deepEqual(
         state.pendingAsks.map((ask) => [ask.kind, ask.hits?.length]),
@@ -341,6 +440,7 @@ test("searches run when a reply arrives, one gesture answers every ask, and sear
       await api.command(id, { type: "send", text: "next", confirmed: true });
       state = await api.state(id);
       assert.deepEqual(state.pendingAsks, []);
+      events.close();
     });
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -526,4 +626,159 @@ test("repository roots compare case- and separator-insensitively only on Windows
   assert.equal(sameRoot("C:\\src\\Project", "D:\\src\\Project", "win32"), false);
   assert.equal(sameRoot("/src/Project", "/src/project", "linux"), false);
   assert.equal(sameRoot("/src/Project", "/src/Project", "linux"), true);
+});
+
+const needsContextReply = (turnId: string, requests: object[]): string =>
+  JSON.stringify({
+    protocol: "webilot/1",
+    kind: "response",
+    turnId,
+    status: "needs_context",
+    summary: "looking around",
+    actions: [{ type: "request_context", requests }],
+    continuation: null,
+  });
+
+test("an accepted reply reaches the transcript at once; its searches run after and report on the stream", async () => {
+  const root = await repository({ "a.txt": "needle one\n", "b.txt": "needle two\n" });
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const events = await subscribe(host, id);
+      const sent = await api.command(id, { type: "send", text: "find it", confirmed: true });
+      assert.ok(sent.ok && sent.copy);
+      const { turnId } = JSON.parse(sent.copy) as { turnId: string };
+      const held = await holdSearches(host, id);
+      const accepted = await api.command(id, {
+        type: "accept",
+        raw: needsContextReply(turnId, [
+          { ask: "search", query: "needle", reason: "where" },
+          { ask: "search", query: "absent-text", reason: "is it there" },
+          { ask: "file", path: "b.txt", reason: "read it" },
+        ]),
+      });
+      // The answer came back while every search is still held: accepting did not wait for them.
+      assert.ok(accepted.ok && accepted.accepted, JSON.stringify(accepted));
+      assert.match(accepted.notice?.text ?? "", /Reply accepted for .*Running 2 searches locally/);
+      // The reply is already in the transcript the stream delivered, its searches still unrun.
+      const shown = await events.state((state) =>
+        state.transcript.some((turn) => turn.turnId === turnId && turn.model !== undefined),
+      );
+      assert.ok(shown.pendingAsks.filter((ask) => ask.kind === "search").every((ask) => !ask.hits));
+      assert.equal(shown.busy, true, "the background searches mark the chat busy");
+      assert.ok(held.started <= 1, "searches run one queued step at a time");
+      // Reading still answers while a search is held: queries do not wait behind the queue.
+      const files = await api.query<{ total: number }>(id, { type: "files", query: "b.txt" });
+      assert.ok(files.total >= 1);
+      held.release();
+      const done = await events.notice(/Ran 2 searches locally \(2 hits\)/);
+      assert.equal(done.tone, "ok");
+      const searchesOf = (state: ChatState) =>
+        state.pendingAsks.filter((ask) => ask.kind === "search");
+      const landed = await events.state(
+        (state) =>
+          !state.busy &&
+          searchesOf(state).length === 2 &&
+          searchesOf(state).every((ask) => ask.hits),
+      );
+      assert.deepEqual(
+        landed.pendingAsks.map((ask) => [ask.kind, ask.hits?.length]),
+        [
+          ["search", 2],
+          ["search", 0],
+          ["file", undefined],
+        ],
+      );
+      events.close();
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a command sent while searches run waits for one search, not all of them", async () => {
+  const root = await repository({ "a.txt": "needle one\n", "b.txt": "x\n" });
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const events = await subscribe(host, id);
+      const sent = await api.command(id, { type: "send", text: "find it", confirmed: true });
+      const { turnId } = JSON.parse(sent.copy!) as { turnId: string };
+      const held = await holdSearches(host, id);
+      await api.command(id, {
+        type: "accept",
+        raw: needsContextReply(turnId, [
+          { ask: "search", query: "needle", reason: "1" },
+          { ask: "search", query: "one", reason: "2" },
+          { ask: "file", path: "b.txt", reason: "3" },
+        ]),
+      });
+      // Granting the file ask while the searches are held: it queues behind the first search.
+      const granting = api.command(id, { type: "grantAsk", id: `${turnId}.0.2` });
+      held.release();
+      const granted = await granting;
+      assert.ok(granted.ok, JSON.stringify(granted));
+      await events.notice(/Ran 2 searches locally/);
+      const state = await api.state(id);
+      assert.deepEqual(
+        state.chips.map((chip) => chip.label),
+        ["b.txt"],
+      );
+      events.close();
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a file ask past EOF is granted as what exists, and the next request tells the model", async () => {
+  const root = await repository({ "a.txt": "only\n", "b.txt": "l1\nl2\nl3\n" });
+  try {
+    await withHost(async (host) => {
+      const api = client(host);
+      const { id } = await api.open(root);
+      const sent = await api.command(id, { type: "send", text: "read", confirmed: true });
+      const { turnId } = JSON.parse(sent.copy!) as { turnId: string };
+      const accepted = await api.command(id, {
+        type: "accept",
+        raw: needsContextReply(turnId, [
+          { ask: "file", path: "b.txt", start: 2, end: 400, reason: "the rest" },
+          { ask: "file", path: "a.txt", start: 30, end: 31, reason: "a guess" },
+        ]),
+      });
+      assert.ok(accepted.ok, JSON.stringify(accepted));
+      const granted = await api.command(id, { type: "grantAllAsks" });
+      assert.ok(granted.ok, JSON.stringify(granted));
+      assert.equal(granted.notice?.tone, "ok");
+      assert.match(granted.notice?.text ?? "", /Granted 2 file ask/);
+      assert.match(
+        granted.notice?.text ?? "",
+        /b\.txt:2-400 runs past the end of the file, so b\.txt:2-3 was attached/,
+      );
+      assert.match(granted.notice?.text ?? "", /a\.txt:30-31 .* a\.txt:1 was attached/);
+      const state = await api.state(id);
+      assert.deepEqual(
+        state.chips.map((chip) => chip.label),
+        ["b.txt:2-3", "a.txt:1"],
+      );
+      const next = await api.command(id, { type: "send", text: "go on", confirmed: true });
+      assert.ok(next.ok && next.copy);
+      const request = JSON.parse(next.copy) as {
+        context: { label: string; content: string }[];
+      };
+      const labels = request.context.map((item) => item.label);
+      assert.ok(labels.includes("b.txt:2-3") && labels.includes("a.txt:1"), labels.join(", "));
+      const told = request.context.filter((item) => item.label.startsWith("ask-fitted:"));
+      assert.equal(told.length, 2);
+      assert.match(told[0]!.content, /You asked for b\.txt:2-400/);
+      assert.match(
+        request.context.find((item) => item.label === "b.txt:2-3")!.content,
+        /^l2\nl3\n\[\[webilot:eof final-newline-present\]\]$/,
+      );
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

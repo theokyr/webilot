@@ -113,6 +113,8 @@ export async function createHost(options: HostOptions = {}): Promise<Host> {
       const created = new Stream();
       streams.set(chat.id, created);
       chat.subscribe((state) => created.state(state));
+      // Work a command started but did not wait for reports here, to every attached client.
+      chat.onNotice((notice) => created.notice(notice));
       stream = created;
     }
     return stream;

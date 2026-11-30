@@ -42,6 +42,8 @@ type SourceSelection = Parameters<Engine["addSelection"]>[0];
 type Ok = Extract<CommandResult, { ok: true }>;
 const ok = (extra: Omit<Ok, "ok"> = {}): CommandResult => ({ ok: true, ...extra });
 const note = (text: string, tone: Notice["tone"] = "ok"): Notice => ({ text, tone });
+const searchingNote = (count: number): string =>
+  `Running ${count} search${count === 1 ? "" : "es"} locally; the hits appear on the reply as they land.`;
 const SKILL_FILE = /^\.github\/skills\/([^/]+)\/SKILL\.md$/;
 const MANY_FILES = 25;
 
@@ -78,6 +80,9 @@ export class ChatService {
   private busy = 0;
   private version = 0;
   private readonly listeners = new Set<(state: ChatState) => void>();
+  private readonly noticeListeners = new Set<(notice: Notice) => void>();
+  /** Work a command started but did not wait for; see `searchInBackground`. */
+  private background: Promise<void> = Promise.resolve();
   private readonly artifacts = new Map<string, string>();
   private transcriptCache?: { key: string; views: TurnView[] };
   private inspected?: {
@@ -133,8 +138,10 @@ export class ChatService {
     return held;
   }
 
-  close(): Promise<void> {
-    return this.engine?.store.release() ?? Promise.resolve();
+  async close(): Promise<void> {
+    // A background search commits to the session; let it land before the lock is released.
+    await this.background;
+    await this.engine?.store.release();
   }
   releaseSync(): void {
     this.engine?.store.releaseSync();
@@ -143,6 +150,23 @@ export class ChatService {
   subscribe(listener: (state: ChatState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Notices produced by work that outlives the command that started it. A notice raised while
+   * nobody listens is held and delivered by `takeNotice` instead of being lost.
+   */
+  onNotice(listener: (notice: Notice) => void): () => void {
+    this.noticeListeners.add(listener);
+    return () => this.noticeListeners.delete(listener);
+  }
+
+  private signal(notice: Notice): void {
+    if (!this.noticeListeners.size) {
+      this.pending = notice;
+      return;
+    }
+    for (const listener of this.noticeListeners) listener(notice);
   }
 
   private last?: ChatState;
@@ -563,7 +587,8 @@ export class ChatService {
       }
       case "acceptAllAsks": {
         const { granted, failed, ids } = await this.grantAll(engine, true);
-        const searched = await this.runSearches(engine, engine.state.askLedger);
+        const searches = this.unrunSearches(engine.state.askLedger);
+        if (searches.length) this.searchInBackground(searches.map((entry) => entry.id));
         return ok({
           notice: note(
             [
@@ -571,7 +596,7 @@ export class ChatService {
                 ? `Granted ${granted.length} file ask(s); they travel with the next message.`
                 : "",
               ...this.fitted(engine, ids),
-              searched ?? "",
+              searches.length ? searchingNote(searches.length) : "",
               ...failed.map((miss) => `Could not grant ${miss.display}: ${miss.error}`),
             ]
               .filter(Boolean)
@@ -704,11 +729,13 @@ export class ChatService {
       // Byte-exact: no trim, no CRLF normalization, no re-serialization anywhere on this path.
       const result = await engine.receive(raw);
       // A search ask is a fixed-string git grep that returns coordinates only and discloses
-      // nothing until the operator sends; running it at once saves a click per search.
-      const searched = await this.runSearches(
-        engine,
+      // nothing until the operator sends; running it at once saves a click per search. The
+      // reply is already accepted and persisted, so it goes back — and up into the transcript —
+      // now; the searches follow as their own queued work and report on the stream.
+      const searches = this.unrunSearches(
         engine.state.askLedger.filter((entry) => entry.turnId === result.turnId),
       );
+      if (searches.length) this.searchInBackground(searches.map((entry) => entry.id));
       return ok({
         accepted: true,
         notice: note(
@@ -716,7 +743,7 @@ export class ChatService {
             result.resolvedStale
               ? `Reply accepted for ${result.turnId} — it answered an older message than the last one you sent.`
               : `Reply accepted for ${result.turnId}.`,
-            ...(searched ? [searched] : []),
+            ...(searches.length ? [searchingNote(searches.length)] : []),
             ...result.warnings,
           ].join(" "),
           result.warnings.length ? "warn" : "ok",
@@ -747,18 +774,67 @@ export class ChatService {
     }
   }
 
-  /** Runs every pending, unrun search ask among `entries`; returns a one-line summary. */
-  private async runSearches(
-    engine: Engine,
-    entries: SessionState["askLedger"],
-  ): Promise<string | undefined> {
-    const searches = entries.filter(
+  private unrunSearches(entries: SessionState["askLedger"]): SessionState["askLedger"] {
+    return entries.filter(
       (entry) => entry.kind === "search" && entry.status === "pending" && entry.hits === undefined,
     );
-    if (!searches.length) return undefined;
+  }
+
+  /**
+   * Runs search asks after the command that found them has answered. Each search is its own
+   * queued step, so a command the operator sends meanwhile waits for one search rather than all
+   * of them, and each step republishes so its hits appear as they land. The summary arrives as a
+   * notice on the stream. An ask the operator ran, granted, or denied in the meantime is skipped.
+   */
+  private searchInBackground(ids: string[]): void {
+    let ran = 0;
     let hits = 0;
-    for (const entry of searches) hits += (await engine.searchAsk(entry.id)).length;
-    return `Ran ${searches.length} search${searches.length === 1 ? "" : "es"} locally (${hits} hit${hits === 1 ? "" : "s"}); the results travel with your next message as coordinates.`;
+    let failed = 0;
+    this.busy++;
+    this.announceBusy();
+    const step = (id: string): Promise<void> =>
+      this.serial(async () => {
+        const engine = this.engine;
+        const entry = engine?.hasSession()
+          ? engine.state.askLedger.find((candidate) => candidate.id === id)
+          : undefined;
+        if (!engine || !entry || entry.status !== "pending" || entry.hits !== undefined) return;
+        try {
+          hits += (await engine.searchAsk(id)).length;
+          ran++;
+        } catch {
+          failed++;
+        }
+        void this.publish();
+      });
+    const work = this.background
+      .then(() => Promise.all(ids.map(step)))
+      .then(() => {
+        if (!ran && !failed) return;
+        this.signal(
+          note(
+            [
+              ran
+                ? `Ran ${ran} search${ran === 1 ? "" : "es"} locally (${hits} hit${hits === 1 ? "" : "s"}); the results travel with your next message as coordinates.`
+                : "",
+              failed
+                ? `${failed} search${failed === 1 ? "" : "es"} failed; run ${failed === 1 ? "it" : "them"} again from the ask.`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" "),
+            failed ? "warn" : "ok",
+          ),
+        );
+      })
+      .finally(() => {
+        this.busy--;
+        void this.publish();
+      });
+    this.background = work.then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   private async grantAll(
